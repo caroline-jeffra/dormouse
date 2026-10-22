@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
@@ -6,7 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from dormouse.cli import app
-from tests.conftest import commit_files, fake_origin
+from tests.conftest import commit_files, fake_origin, git
 
 MakeRepo = Callable[..., Path]
 runner = CliRunner()
@@ -96,3 +97,95 @@ def test_config_file_is_used(
     cfg.write_text(f"data_dir: {tmp_path / 'from-config'}\n")
     runner.invoke(app, ["--config", str(cfg), "repos", "discover", str(code_root)])
     assert (tmp_path / "from-config" / "dormouse.db").is_file()
+
+
+COMPOSER = '{"require": {"acme/widgets": "^1.2"}, "require-dev": {"acme/testing": "^2"}}'
+LOCK = (
+    '{"packages": [{"name": "acme/widgets", "version": "v1.2.3", "dist": {"type": "zip", '
+    '"url": "https://x"}, "notification-url": "https://packagist.org/downloads/"},'
+    '{"name": "acme/trans", "version": "0.1.0"}],'
+    '"packages-dev": [{"name": "acme/testing", "version": "2.0.0"}]}'
+)
+
+
+@pytest.fixture
+def scanned_repo(tmp_path: Path, init_repo: MakeRepo) -> Path:
+    root = tmp_path / "code"
+    root.mkdir()
+    repo = init_repo("alpha")
+    commit_files(repo, {"composer.json": COMPOSER, "composer.lock": LOCK})
+    fake_origin(repo, url="git@gitlab.example.com:example-org/alpha.git")
+    # a later uncommitted edit must not leak into the inventory
+    (repo / "composer.json").write_text('{"require": {"acme/uncommitted": "*"}}')
+    repo.rename(root / "alpha")
+    runner.invoke(app, ["repos", "discover", str(root)])
+    runner.invoke(
+        app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "active"]
+    )
+    return root / "alpha"
+
+
+def test_scan_then_inventory_reports_counts_ref_and_manifest_grouping(scanned_repo: Path) -> None:
+    scan = runner.invoke(app, ["scan"])
+    assert scan.exit_code == 0, scan.output
+    assert "scanned 1 repos (1 changed), 0 missing, 0 failed" in scan.stdout
+    out = runner.invoke(app, ["inventory"]).stdout
+    assert "== gitlab.example.com/example-org/alpha [active]" in out
+    assert "ref origin/main (origin-head)" in out
+    assert "3 packages: 2 direct (1 dev), 1 transitive" in out
+    assert "- composer.json (composer, lock composer.lock)" in out
+    assert "Packagist acme/widgets 1.2.3 [^1.2]" in out
+    assert "Packagist acme/testing 2.0.0 [^2] (dev)" in out
+    assert "acme/trans" not in out
+    assert "acme/uncommitted" not in out
+
+
+def test_inventory_all_includes_transitives(scanned_repo: Path) -> None:
+    runner.invoke(app, ["scan"])
+    assert "acme/trans" in runner.invoke(app, ["inventory", "--all"]).stdout
+
+
+def test_inventory_json_is_machine_readable(scanned_repo: Path) -> None:
+    runner.invoke(app, ["scan"])
+    data = json.loads(runner.invoke(app, ["inventory", "--json"]).stdout)
+    assert data[0]["identity"] == "gitlab.example.com/example-org/alpha"
+    assert data[0]["category"] == "active"
+    snapshot = data[0]["snapshot"]
+    assert snapshot["schema_version"] == 1
+    assert {u["name"] for u in snapshot["usages"]} == {
+        "acme/widgets",
+        "acme/testing",
+        "acme/trans",
+    }
+    assert str(scanned_repo) not in json.dumps(data)
+
+
+def test_inventory_for_one_repo_by_path(scanned_repo: Path) -> None:
+    runner.invoke(app, ["scan"])
+    out = runner.invoke(app, ["inventory", "--repo", str(scanned_repo)])
+    assert out.exit_code == 0
+    assert "alpha" in out.stdout
+
+
+def test_inventory_before_scan_says_so(scanned_repo: Path) -> None:
+    assert "(not scanned yet)" in runner.invoke(app, ["inventory"]).stdout
+
+
+def test_inventory_with_nothing_tracked(code_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(code_root)])
+    assert "(no tracked repos)" in runner.invoke(app, ["inventory"]).stdout
+
+
+def test_scan_exits_nonzero_when_a_repo_fails(tmp_path: Path, init_repo: MakeRepo) -> None:
+    root = tmp_path / "code"
+    root.mkdir()
+    empty = init_repo("empty")
+    git(empty, "remote", "add", "origin", "git@gitlab.example.com:example-org/empty.git")
+    empty.rename(root / "empty")
+    runner.invoke(app, ["repos", "discover", str(root)])
+    runner.invoke(
+        app, ["repos", "track", "gitlab.example.com/example-org/empty", "--category", "c"]
+    )
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 1
+    assert "failed: gitlab.example.com/example-org/empty" in result.output

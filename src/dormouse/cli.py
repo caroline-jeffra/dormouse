@@ -1,5 +1,6 @@
 """Command line interface: a thin layer over ``dormouse.services``."""
 
+import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,9 +12,10 @@ import typer
 from sqlalchemy import Engine
 
 from dormouse.config import Settings, load_settings
+from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
 from dormouse.db.engine import open_engine
-from dormouse.services import db_path
+from dormouse.services import InventoryEntry, db_path, inventory, scan_tracked
 from dormouse.services import discover as discover_repos
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -158,3 +160,98 @@ def categories_list(ctx: typer.Context) -> None:
         typer.echo("(no categories)")
     for category in categories:
         typer.echo(f"{category.name}\t{category.repo_count}")
+
+
+@app.command("scan")
+def scan(ctx: typer.Context) -> None:
+    """Scan every tracked repo at its default-branch ref and store the snapshot."""
+    rt = runtime(ctx)
+    report = scan_tracked(settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
+    typer.echo(
+        f"scanned {report.scanned} repos ({report.changed} changed), "
+        f"{len(report.missing)} missing, {len(report.failed)} failed"
+    )
+    for identity in report.missing:
+        typer.echo(f"missing: {identity}", err=True)
+    for identity, message in report.failed:
+        typer.echo(f"failed: {identity}: {message}", err=True)
+    if report.failed:
+        raise typer.Exit(1)
+
+
+def _counts(usages: list[Usage]) -> str:
+    packages = [u for u in usages if u.kind == "package"]
+    direct = [u for u in packages if u.direct]
+    dev = sum(1 for u in direct if u.scope == Scope.DEV)
+    return (
+        f"{len(packages)} packages: {len(direct)} direct ({dev} dev), "
+        f"{len(packages) - len(direct)} transitive"
+    )
+
+
+def _usage_line(usage: Usage) -> str:
+    if usage.kind == "image":
+        label = usage.raw if usage.unresolved else f"{usage.name}:{usage.tag or '-'}"
+        return f"  image {label}"
+    if usage.kind == "runtime":
+        shown = usage.version or usage.constraint or usage.raw or "?"
+        return f"  runtime {usage.name} {shown} ({usage.role})"
+    shown = usage.version or "-"
+    constraint = f" [{usage.constraint}]" if usage.constraint else ""
+    flags = "" if usage.scope == Scope.RUNTIME else f" ({usage.scope})"
+    return f"  {usage.ecosystem} {usage.name} {shown}{constraint}{flags}"
+
+
+def _print_snapshot(entry: InventoryEntry, *, show_all: bool) -> None:
+    repo, snap = entry.repo, entry.snapshot
+    typer.echo(f"== {repo.identity} [{repo.category or '-'}]")
+    if snap is None:
+        typer.echo("  (not scanned yet)")
+        return
+    typer.echo(
+        f"  ref {snap.repo.ref_name} ({snap.repo.ref_rung}) @ {snap.sha[:10]}, "
+        f"last commit {snap.last_commit_at:%Y-%m-%d}, scanned {snap.scanned_at:%Y-%m-%d}"
+    )
+    typer.echo(f"  {_counts(snap.usages)}")
+    for manifest in snap.manifests:
+        usages = [u for u in snap.usages if u.manifest_path == manifest.path]
+        lock = f", lock {manifest.lockfile_path}" if manifest.lockfile_path else ""
+        typer.echo(f"- {manifest.path} ({manifest.kind}{lock}): {_counts(usages)}")
+        for usage in usages:
+            if show_all or usage.direct:
+                typer.echo(_usage_line(usage))
+    for warning in snap.warnings:
+        typer.echo(f"  warning [{warning.code}] {warning.path or '-'}: {warning.message}")
+
+
+def _inventory_json(entries: list[InventoryEntry]) -> str:
+    payload = [
+        {
+            "identity": e.repo.identity,
+            "category": e.repo.category,
+            "snapshot": json.loads(e.snapshot.model_dump_json()) if e.snapshot else None,
+        }
+        for e in entries
+    ]
+    return json.dumps(payload, indent=2)
+
+
+@app.command("inventory")
+def inventory_command(
+    ctx: typer.Context,
+    *,
+    repo: Annotated[str | None, typer.Option("--repo", help="One repo (identity or path).")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+    show_all: Annotated[bool, typer.Option("--all", help="Include transitive packages.")] = False,
+) -> None:
+    """Show what the tracked repos contain, from the latest stored snapshots."""
+    rt = runtime(ctx)
+    identity = _resolve_ref(Catalog(rt.engine), repo) if repo else None
+    entries = inventory(rt.engine, identity=identity)
+    if as_json:
+        typer.echo(_inventory_json(entries))
+        return
+    if not entries:
+        typer.echo("(no tracked repos)")
+    for entry in entries:
+        _print_snapshot(entry, show_all=show_all)

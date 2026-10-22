@@ -7,7 +7,7 @@ from pathlib import Path
 from sqlalchemy import Engine
 
 from dormouse.config import Settings
-from dormouse.contract.snapshot import SnapshotWarning
+from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.sources.base import RepoSource
@@ -99,3 +99,21 @@ def scan_tracked(
             report.scanned += 1
             report.changed += int(result.changed)
     return report
+
+
+@dataclass
+class InventoryEntry:
+    repo: RepoSummary
+    snapshot: Snapshot | None
+
+
+def inventory(engine: Engine, *, identity: str | None = None) -> list[InventoryEntry]:
+    """The latest snapshot of every tracked repo (or of one repo, tracked or not)."""
+    store = SnapshotStore(engine)
+    repos = Catalog(engine).list_repos()
+    chosen = (
+        [r for r in repos if r.identity == identity]
+        if identity
+        else [r for r in repos if r.tracked]
+    )
+    return [InventoryEntry(repo=r, snapshot=store.latest(r.identity)) for r in chosen]
