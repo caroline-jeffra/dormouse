@@ -280,3 +280,56 @@ class CheckRunRow(Base):
     sources: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     counts: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class FindingRow(Base):
+    """One finding per (repo, type, stable subject key); volatile facts live in ``details``.
+
+    ``changed_at`` marks a material change (new advisory, higher severity, newer target) that
+    a digest should surface again; ``published_at`` and ``resolution_published_at`` are set
+    by the notify stage.
+    """
+
+    __tablename__ = "findings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id", ondelete="CASCADE"))
+    type: Mapped[str] = mapped_column(String)
+    key: Mapped[str] = mapped_column(String)
+    ecosystem: Mapped[str | None] = mapped_column(String)
+    name: Mapped[str | None] = mapped_column(String)
+    severity: Mapped[str] = mapped_column(String)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    baseline: Mapped[bool] = mapped_column(Boolean, default=False)
+    first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    last_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    resolved_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    changed_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    change_summary: Mapped[str | None] = mapped_column(Text)
+    severity_changed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    published_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    resolution_published_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+    __table_args__ = (
+        UniqueConstraint("repo_id", "type", "key", name="uq_findings_subject"),
+        Index("ix_findings_resolved_at", "resolved_at"),
+    )
+
+
+class SuppressionRow(Base):
+    """A per-finding decision: snooze, ignore this version, or ignore the package in a repo."""
+
+    __tablename__ = "suppressions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String)
+    finding_type: Mapped[str | None] = mapped_column(String)
+    finding_key: Mapped[str | None] = mapped_column(String)
+    ecosystem: Mapped[str | None] = mapped_column(String)
+    name: Mapped[str | None] = mapped_column(String)
+    until: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    version_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+    __table_args__ = (Index("ix_suppressions_repo_id", "repo_id"),)
