@@ -141,6 +141,19 @@ def test_ignore_version_resurfaces_when_something_new_arrives(engine: Engine) ->
     assert store.findings(now=T0 + 2 * DAY)[0].suppressed_by is None
 
 
+def test_ignore_version_resurfaces_on_a_severity_raise_but_not_a_drop(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(_candidate(severity=Severity.MODERATE)), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    store.apply(REPO, _result(_candidate(severity=Severity.LOW)), now=T0 + DAY)
+    assert store.findings(now=T0 + DAY)[0].suppressed_by is not None
+    store.apply(REPO, _result(_candidate(severity=Severity.MODERATE)), now=T0 + 2 * DAY)
+    assert store.findings(now=T0 + 2 * DAY)[0].suppressed_by is not None
+    store.apply(REPO, _result(_candidate(severity=Severity.HIGH)), now=T0 + 3 * DAY)
+    assert store.findings(now=T0 + 3 * DAY)[0].suppressed_by is None
+
+
 def test_ignore_package_hides_every_finding_about_it_and_unsuppress_restores(
     engine: Engine,
 ) -> None:

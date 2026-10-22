@@ -186,7 +186,10 @@ class FindingStore:
                 row.ecosystem, row.name = finding.ecosystem, finding.name
             else:
                 row.finding_type, row.finding_key = finding.type, finding.key
-                row.version_snapshot = {"material": sorted(_material(finding))}
+                row.version_snapshot = {
+                    "material": sorted(_material(finding)),
+                    "severity": finding.severity,
+                }
             for old in self._matching(session, finding, include_package=False):
                 if old.kind == row.kind:
                     session.delete(old)
@@ -226,8 +229,12 @@ class FindingStore:
         if row.kind == SuppressionKind.SNOOZE:
             return row.until is not None and row.until > now
         if row.kind == SuppressionKind.IGNORE_VERSION:
-            # Resurfaces as soon as something arrives that was not there when it was ignored.
-            return _material(finding) <= set(row.version_snapshot.get("material", []))
+            # Resurfaces as soon as something arrives that was not there when it was ignored,
+            # or the finding becomes more severe than it was (an EOL date passing, a re-score).
+            snapshot = row.version_snapshot
+            ignored_at = Severity(snapshot.get("severity", finding.severity))
+            known = _material(finding) <= set(snapshot.get("material", []))
+            return known and Severity(finding.severity).rank <= ignored_at.rank
         return True
 
     # Reading
