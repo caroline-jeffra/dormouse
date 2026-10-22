@@ -1,0 +1,206 @@
+"""The catalog: scan directories, repos and their locations, categories, tracking."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import PurePath
+
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+from dormouse.db.models import CategoryRow, LocationRow, RepoRow, ScanDirRow
+
+
+class NotFoundError(Exception):
+    """No repo matches the given identity or path."""
+
+
+@dataclass(frozen=True)
+class FoundRepo:
+    """One checkout seen while discovering."""
+
+    identity: str
+    name: str
+    remote_url: str | None
+    host_path: str
+    last_fetch_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Location:
+    host_path: str
+    last_fetch_at: datetime | None
+    missing: bool
+
+
+@dataclass(frozen=True)
+class RepoSummary:
+    identity: str
+    name: str
+    remote_url: str | None
+    tracked: bool
+    category: str | None
+    path: str | None
+    """The checkout to scan: the most recently fetched one that is not missing."""
+    missing: bool
+    locations: list[Location]
+    first_seen_at: datetime
+    last_scanned_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ScanDirSummary:
+    host_path: str
+    added_at: datetime
+
+
+@dataclass(frozen=True)
+class CategorySummary:
+    name: str
+    repo_count: int
+
+
+def _within(path: str, directory: str) -> bool:
+    return PurePath(path).is_relative_to(directory)
+
+
+def _primary(locations: list[LocationRow]) -> LocationRow | None:
+    live = [loc for loc in locations if not loc.missing]
+    epoch = datetime.min.replace(tzinfo=UTC)
+    return max(
+        live,
+        key=lambda loc: (loc.last_fetch_at or epoch, loc.last_seen_at, loc.host_path),
+        default=None,
+    )
+
+
+class Catalog:
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def record_discovery(self, scan_dir: str, found: list[FoundRepo], *, now: datetime) -> None:
+        """Upsert repos and locations seen under ``scan_dir`` and mark vanished ones missing."""
+        with Session(self._engine) as session, session.begin():
+            directory = session.scalar(select(ScanDirRow).where(ScanDirRow.host_path == scan_dir))
+            if directory is None:
+                directory = ScanDirRow(host_path=scan_dir, added_at=now)
+                session.add(directory)
+                session.flush()
+            seen_paths = set()
+            for item in found:
+                seen_paths.add(item.host_path)
+                repo = session.scalar(select(RepoRow).where(RepoRow.identity == item.identity))
+                if repo is None:
+                    repo = RepoRow(
+                        identity=item.identity,
+                        name=item.name,
+                        remote_url=item.remote_url,
+                        tracked=False,
+                        first_seen_at=now,
+                        scan_dir_id=directory.id,
+                    )
+                    session.add(repo)
+                    session.flush()
+                else:
+                    repo.name = item.name
+                    repo.remote_url = item.remote_url
+                location = session.scalar(
+                    select(LocationRow).where(LocationRow.host_path == item.host_path)
+                )
+                if location is None:
+                    location = LocationRow(repo_id=repo.id, host_path=item.host_path)
+                    session.add(location)
+                location.repo_id = repo.id
+                location.last_seen_at = now
+                location.last_fetch_at = item.last_fetch_at
+                location.missing = False
+            for location in session.scalars(select(LocationRow)):
+                if _within(location.host_path, scan_dir) and location.host_path not in seen_paths:
+                    location.missing = True
+
+    def mark_missing(self, host_path: str) -> None:
+        with Session(self._engine) as session, session.begin():
+            for location in session.scalars(
+                select(LocationRow).where(LocationRow.host_path == host_path)
+            ):
+                location.missing = True
+
+    def _resolve(self, session: Session, ref: str) -> RepoRow:
+        repo = session.scalar(select(RepoRow).where(RepoRow.identity == ref))
+        if repo is None:
+            repo = session.scalar(
+                select(RepoRow)
+                .join(LocationRow, LocationRow.repo_id == RepoRow.id)
+                .where(LocationRow.host_path == ref)
+            )
+        if repo is None:
+            raise NotFoundError(ref)
+        return repo
+
+    def resolve_identity(self, ref: str) -> str:
+        with Session(self._engine) as session:
+            return self._resolve(session, ref).identity
+
+    def track(self, ref: str, *, category: str, now: datetime) -> None:
+        del now
+        with Session(self._engine) as session, session.begin():
+            repo = self._resolve(session, ref)
+            row = session.scalar(select(CategoryRow).where(CategoryRow.name == category))
+            if row is None:
+                row = CategoryRow(name=category)
+                session.add(row)
+                session.flush()
+            repo.category_id = row.id
+            repo.tracked = True
+
+    def untrack(self, ref: str) -> None:
+        with Session(self._engine) as session, session.begin():
+            self._resolve(session, ref).tracked = False
+
+    def list_repos(self, *, tracked: bool | None = None) -> list[RepoSummary]:
+        with Session(self._engine) as session:
+            query = select(RepoRow).order_by(RepoRow.identity)
+            if tracked is not None:
+                query = query.where(RepoRow.tracked == tracked)
+            summaries = []
+            for repo in session.scalars(query):
+                rows = list(
+                    session.scalars(
+                        select(LocationRow)
+                        .where(LocationRow.repo_id == repo.id)
+                        .order_by(LocationRow.host_path)
+                    )
+                )
+                category = session.get(CategoryRow, repo.category_id) if repo.category_id else None
+                primary = _primary(rows)
+                summaries.append(
+                    RepoSummary(
+                        identity=repo.identity,
+                        name=repo.name,
+                        remote_url=repo.remote_url,
+                        tracked=repo.tracked,
+                        category=category.name if category else None,
+                        path=primary.host_path if primary else None,
+                        missing=primary is None,
+                        locations=[
+                            Location(loc.host_path, loc.last_fetch_at, loc.missing) for loc in rows
+                        ],
+                        first_seen_at=repo.first_seen_at,
+                        last_scanned_at=repo.last_scanned_at,
+                    )
+                )
+            return summaries
+
+    def list_scan_dirs(self) -> list[ScanDirSummary]:
+        with Session(self._engine) as session:
+            rows = session.scalars(select(ScanDirRow).order_by(ScanDirRow.host_path))
+            return [ScanDirSummary(r.host_path, r.added_at) for r in rows]
+
+    def list_categories(self) -> list[CategorySummary]:
+        with Session(self._engine) as session:
+            rows = session.execute(
+                select(CategoryRow.name, func.count(RepoRow.id))
+                .outerjoin(RepoRow, RepoRow.category_id == CategoryRow.id)
+                .group_by(CategoryRow.id)
+                .order_by(CategoryRow.name)
+            )
+            return [CategorySummary(name, count) for name, count in rows]
