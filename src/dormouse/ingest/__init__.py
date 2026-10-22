@@ -15,11 +15,9 @@ from dormouse.contract.snapshot import (
     SnapshotWarning,
     Usage,
 )
+from dormouse.ingest.parsers import PARSERS
 from dormouse.ingest.parsers.base import Parser, ParseResult, matches_any
 from dormouse.tree import Tree
-
-PARSERS: list[Parser] = []
-"""The registered parsers; each parser module appends itself in its own step."""
 
 
 @dataclass
