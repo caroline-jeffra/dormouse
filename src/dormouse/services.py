@@ -7,15 +7,21 @@ from pathlib import Path
 
 from sqlalchemy import Engine
 
+from dormouse.check.coverage import public_packages
+from dormouse.check.models import TargetStatus
 from dormouse.check.run import Checker, CheckReport
 from dormouse.check.store import StateStore
 from dormouse.config import Settings
 from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
+from dormouse.db.findings import Changes, FindingStore
 from dormouse.db.snapshots import SnapshotStore
+from dormouse.diff import diff_repo
+from dormouse.diff.model import RepoContext
 from dormouse.gitio import require_git_version
 from dormouse.http import HttpClient
 from dormouse.parallel import Failed, iter_isolated
+from dormouse.policy import activity_mode, effective_policy
 from dormouse.sources.base import Discovery, RepoSource
 from dormouse.sources.local import LocalMountSource
 
@@ -188,6 +194,9 @@ class CheckResult:
     check: CheckReport
     scan: ScanReport | None = None
     discover_failed: list[tuple[str, str]] = field(default_factory=list)
+    findings: dict[str, Changes] = field(default_factory=dict)
+    """Lifecycle changes per repo diffed this run."""
+    notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -230,4 +239,43 @@ def check(
     finally:
         if owned:
             client.close()
-    return CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)
+    result = CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)
+    skip = set(scan_report.missing) | {i for i, _ in scan_report.failed} if scan_report else set()
+    _diff_tracked(result, settings=settings, engine=engine, skip=skip, now=now)
+    return result
+
+
+def _diff_tracked(
+    result: CheckResult,
+    *,
+    settings: Settings,
+    engine: Engine,
+    skip: set[str],
+    now: datetime,
+) -> None:
+    """Diff each tracked repo with a snapshot; a repo that failed or vanished keeps its findings."""
+    state = StateStore(engine)
+    snapshots = SnapshotStore(engine)
+    findings = FindingStore(engine)
+    tracked = Catalog(engine).list_repos(tracked=True)
+    usages = [u for r in tracked for u in snapshots.usages(r.identity)]
+    public = public_packages(usages) | {
+        (p.ecosystem, p.name) for p in state.packages() if p.status == TargetStatus.OK
+    }
+    for repo in tracked:
+        snapshot = snapshots.latest(repo.identity)
+        if snapshot is None or repo.identity in skip:
+            continue
+        policy = effective_policy(settings, repo.identity)
+        ctx = RepoContext(
+            identity=repo.identity,
+            usages=snapshots.usages(repo.identity),
+            state=state,
+            policy=policy,
+            mode=activity_mode(policy, snapshot.last_commit_at, now=now),
+            today=now.date(),
+            public=frozenset(public),
+        )
+        diff = diff_repo(ctx)
+        result.notes.extend(f"{repo.identity}: {note}" for note in diff.notes)
+        result.findings[repo.identity] = findings.apply(repo.identity, diff, now=now)

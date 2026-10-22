@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -239,6 +240,17 @@ def _print_check(result: CheckResult) -> None:
     coverage = ", ".join(f"{k} {v}" for k, v in sorted(report.coverage.items()))
     typer.echo(f"coverage: {coverage or 'no usages'}")
     typer.echo("sources: " + ", ".join(f"{k} {v}" for k, v in report.sources.items()))
+    totals: Counter[str] = Counter()
+    for changes in result.findings.values():
+        totals.update({k: v for k, v in vars(changes).items() if v})
+    typer.echo(
+        f"findings in {len(result.findings)} repos: {totals['opened']} new, "
+        f"{totals['changed']} changed, {totals['reopened']} reopened, {totals['resolved']} resolved"
+    )
+    if result.notes:
+        typer.echo(f"{len(result.notes)} notes (e.g. constraints Dormouse cannot read):", err=True)
+        for note in result.notes:
+            typer.echo(f"note: {note}", err=True)
     for target, message in report.failed:
         typer.echo(f"failed: {target}: {message}", err=True)
 
