@@ -1,0 +1,17 @@
+# Copy to a path of your choice and pass with `dormouse --config <path>` (or DORMOUSE_CONFIG).
+# Environment variables (DORMOUSE_DATA_DIR, ...) override these values.
+# Secrets (tokens) never go in this file.
+
+data_dir: ~/.local/share/dormouse
+
+# Only needed when running in a container: map host directories to where they are mounted.
+mounts:
+  - host_path: /home/example/code
+    container_path: /repos
+
+exclude_dirs:
+  - node_modules
+  - vendor
+  - .venv
+
+# Future sources (M2+) will use placeholder hosts such as gitlab.example.com.
