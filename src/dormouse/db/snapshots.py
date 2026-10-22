@@ -36,6 +36,11 @@ class SnapshotMeta:
 def content_hash(snapshot: Snapshot) -> str:
     """Hash of everything except volatile fields (scan time, last fetch time)."""
     payload = snapshot.model_dump(mode="json", exclude=_VOLATILE_FIELDS)
+    for usage in payload["usages"]:
+        # Added after the first snapshots were stored: leave it out while unset so that
+        # existing snapshots keep their hash and are not all re-stored once on upgrade.
+        if usage.get("alias") is None:
+            usage.pop("alias", None)
     text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -46,6 +51,7 @@ def _usage_row(usage: Usage, repo_id: int, snapshot_id: int) -> UsageRow:
         snapshot_id=snapshot_id,
         ecosystem=usage.ecosystem,
         name=usage.name,
+        alias=usage.alias,
         kind=str(usage.kind),
         role=str(usage.role or ""),
         product=usage.product,
@@ -77,6 +83,7 @@ def _usage_from_row(row: UsageRow) -> Usage:
         {
             "ecosystem": row.ecosystem,
             "name": row.name,
+            "alias": row.alias,
             "kind": row.kind,
             "role": row.role or None,
             "product": row.product,

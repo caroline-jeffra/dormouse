@@ -89,3 +89,17 @@ def test_usage_key_identifies_one_usage() -> None:
         "",
         "1.2.3",
     )
+
+
+def test_alias_is_optional_and_old_payloads_without_it_still_load() -> None:
+    raw = json.loads(_snapshot().model_dump_json())
+    for usage in raw["usages"]:
+        usage.pop("alias", None)
+    snap = Snapshot.model_validate(raw)
+    assert snap.usages[0].alias is None
+    assert snap.schema_version == 1
+    aliased = snap.usages[0].model_copy(update={"alias": "short"})
+    again = Snapshot.model_validate_json(
+        snap.model_copy(update={"usages": [aliased]}).model_dump_json()
+    )
+    assert again.usages[0].alias == "short"

@@ -114,6 +114,8 @@ class SnapshotWarning(_Model):
 class Usage(_Model):
     ecosystem: str
     name: str
+    alias: str | None = None
+    """The name the manifest declares it under, when that differs from ``name`` (npm aliases)."""
     kind: Kind
     role: Role | None = None
     product: str | None = None

@@ -120,6 +120,7 @@ class UsageRow(Base):
     snapshot_id: Mapped[int] = mapped_column(ForeignKey("snapshots.id", ondelete="CASCADE"))
     ecosystem: Mapped[str] = mapped_column(String)
     name: Mapped[str] = mapped_column(String)
+    alias: Mapped[str | None] = mapped_column(String)
     kind: Mapped[str] = mapped_column(String)
     role: Mapped[str] = mapped_column(String, default="")
     product: Mapped[str | None] = mapped_column(String)

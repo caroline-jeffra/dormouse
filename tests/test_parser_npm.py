@@ -305,3 +305,91 @@ def test_credentials_in_a_resolved_url_never_reach_the_usage() -> None:
     [usage] = result.usages
     assert usage.origin == "git+https://gitlab.example.com/example-org/gitdep.git#abc123"
     assert "FAKE-TOKEN" not in usage.model_dump_json()
+
+
+def _aliased(real: str, version: str) -> dict[str, Any]:
+    """A lock entry for an alias: npm records the real package in ``name``."""
+    return {**_entry(real, version), "name": real}
+
+
+def test_lock_backed_alias_is_reported_under_the_real_package_name() -> None:
+    result = _parse(
+        {
+            "package.json": {"dependencies": {"foo": "npm:real@^1.0.0", "plain": "^2"}},
+            "package-lock.json": _lock(
+                {
+                    "": {"dependencies": {"foo": "npm:real@^1.0.0", "plain": "^2"}},
+                    "node_modules/foo": _aliased("real", "1.4.2"),
+                    "node_modules/plain": _entry("plain", "2.0.0"),
+                }
+            ),
+        }
+    )
+    usages = _pkgs(result)
+    assert set(usages) == {"real", "plain"}
+    real = usages["real"]
+    assert (real.alias, real.version, real.locked, real.direct) == ("foo", "1.4.2", True, True)
+    assert real.constraint == "npm:real@^1.0.0"
+    assert usages["plain"].alias is None
+
+
+def test_lock_entry_name_wins_over_the_spec() -> None:
+    result = _parse(
+        {
+            "package.json": {"dependencies": {"foo": "npm:@scope/other@^1"}},
+            "package-lock.json": _lock(
+                {
+                    "": {"dependencies": {"foo": "npm:@scope/other@^1"}},
+                    "node_modules/foo": _aliased("@scope/real", "1.0.0"),
+                }
+            ),
+        }
+    )
+    assert {(u.name, u.alias) for u in _pkgs(result).values()} == {("@scope/real", "foo")}
+
+
+def test_manifest_only_alias_takes_the_name_from_the_spec() -> None:
+    result = _parse(
+        {
+            "package.json": {
+                "dependencies": {
+                    "a": "npm:real@^1",
+                    "b": "npm:@scope/pkg@~2.0.0",
+                    "c": "npm:@scope/unversioned",
+                    "d": "npm:bare",
+                    "same": "npm:same@1",
+                }
+            }
+        }
+    )
+    got = {u.alias or u.name: (u.name, u.alias) for u in _pkgs(result).values()}
+    assert got == {
+        "a": ("real", "a"),
+        "b": ("@scope/pkg", "b"),
+        "c": ("@scope/unversioned", "c"),
+        "d": ("bare", "d"),
+        "same": ("same", None),
+    }
+    assert all(not u.locked for u in _pkgs(result).values())
+
+
+def test_a_transitive_alias_is_reported_under_its_real_name() -> None:
+    result = _parse(
+        {
+            "package.json": {"dependencies": {"host": "^1"}},
+            "package-lock.json": _lock(
+                {
+                    "": {"dependencies": {"host": "^1"}},
+                    "node_modules/host": _entry("host", "1.0.0"),
+                    "node_modules/inner": _aliased("real", "3.1.0"),
+                }
+            ),
+        }
+    )
+    transitive = next(u for u in result.usages if not u.direct)
+    assert (transitive.name, transitive.alias, transitive.version) == ("real", "inner", "3.1.0")
+
+
+def test_a_plain_package_has_no_alias() -> None:
+    result = _parse({"package.json": {"dependencies": {"left-pad": "^1"}}})
+    assert all(u.alias is None for u in result.usages)

@@ -21,7 +21,7 @@ def test_open_migrates_an_empty_database_to_head(tmp_path: Path) -> None:
     tables = set(inspect(engine).get_table_names())
     assert {"scan_dirs", "categories", "repos", "repo_locations", "snapshots", "usages"} <= tables
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
 
 
 def test_reopening_is_idempotent(tmp_path: Path) -> None:
@@ -133,8 +133,8 @@ _FAILING = """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0002"
-down_revision = "0001"
+revision = "0003"
+down_revision = "0002"
 branch_labels = None
 depends_on = None
 
@@ -149,8 +149,8 @@ _PROBE = """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0002"
-down_revision = "0001"
+revision = "0003"
+down_revision = "0002"
 branch_labels = None
 depends_on = None
 
@@ -168,13 +168,13 @@ def _tables(engine: Engine) -> set[str]:
 def test_a_failing_migration_leaves_the_database_at_the_prior_revision(tmp_path: Path) -> None:
     engine = open_engine(tmp_path / "d.db")
     tables_before = _tables(engine)
-    scripts = _scripts_with(tmp_path, {"0002_boom.py": _FAILING})
+    scripts = _scripts_with(tmp_path, {"0003_boom.py": _FAILING})
     with pytest.raises(RuntimeError, match="interrupted"):
         migrate(engine, scripts)
     assert _tables(engine) == tables_before
     assert "extra" not in {c["name"] for c in inspect(engine).get_columns("repos")}
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
 
 
 def test_a_failing_first_migration_leaves_an_empty_database(tmp_path: Path) -> None:
@@ -199,7 +199,7 @@ def test_foreign_keys_are_off_inside_a_migration_and_on_for_normal_sessions(
     tmp_path: Path,
 ) -> None:
     engine = open_engine(tmp_path / "d.db")
-    migrate(engine, _scripts_with(tmp_path, {"0002_probe.py": _PROBE}))
+    migrate(engine, _scripts_with(tmp_path, {"0003_probe.py": _PROBE}))
     with engine.connect() as conn:
         assert conn.execute(text("SELECT v FROM fk_probe")).scalar() == 0
         assert conn.execute(text("PRAGMA foreign_keys")).scalar() == 1
@@ -212,4 +212,4 @@ def test_concurrent_first_opens_serialise_instead_of_racing(tmp_path: Path) -> N
     with ThreadPoolExecutor(max_workers=4) as pool:
         engines = list(pool.map(lambda _: open_engine(path), range(4)))
     with engines[0].connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"

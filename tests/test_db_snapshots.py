@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from dormouse.contract.snapshot import (
 )
 from dormouse.db.catalog import Catalog, FoundRepo
 from dormouse.db.engine import open_engine
-from dormouse.db.snapshots import SnapshotStore, UnknownRepoError
+from dormouse.db.snapshots import SnapshotStore, UnknownRepoError, content_hash
 
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
 IDENTITY = "gitlab.example.com/example-org/app"
@@ -122,3 +124,24 @@ def test_snapshot_for_an_unknown_repo_is_rejected(tmp_path: Path) -> None:
 def test_latest_is_none_before_any_scan(store: SnapshotStore) -> None:
     assert store.latest(IDENTITY) is None
     assert store.history(IDENTITY) == []
+
+
+def test_alias_survives_the_usage_projection(store: SnapshotStore) -> None:
+    snap = _snapshot("real")
+    snap.usages[0] = snap.usages[0].model_copy(update={"alias": "foo"})
+    store.save(snap, now=T0)
+    assert [(u.name, u.alias) for u in store.usages(IDENTITY)] == [("real", "foo")]
+    assert store.latest(IDENTITY) == snap
+
+
+def test_content_hash_ignores_an_unset_alias_so_stored_snapshots_keep_their_hash() -> None:
+    snap = _snapshot("a")
+    payload = snap.model_dump(mode="json", exclude={"scanned_at", "last_fetch_at"})
+    for usage in payload["usages"]:
+        usage.pop("alias")
+    legacy = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert content_hash(snap) == legacy
+    snap.usages[0] = snap.usages[0].model_copy(update={"alias": "x"})
+    assert content_hash(snap) != legacy

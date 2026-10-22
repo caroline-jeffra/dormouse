@@ -79,6 +79,25 @@ def _name_from_key(key: str) -> str:
     return key.rsplit(_NODE_MODULES, 1)[-1]
 
 
+def _alias_target(spec: str) -> str | None:
+    """The real package name of an ``npm:real@range`` (or ``npm:@scope/real``) spec."""
+    if not spec.startswith("npm:"):
+        return None
+    target = spec.removeprefix("npm:")
+    name, sep, _range = target.rpartition("@")
+    name = name if sep and name else target  # a leading '@' is a scope, not a version separator
+    return name or None
+
+
+def _real_name(declared: str, entry: Mapping[str, Any] | None, spec: str | None) -> str:
+    """The package ``declared`` really is: the lock entry's ``name``, else the ``npm:`` spec."""
+    if entry is not None:
+        name = entry.get("name")
+        if isinstance(name, str) and name:
+            return name
+    return (_alias_target(spec) if spec else None) or declared
+
+
 def _depth(key: str) -> int:
     return key.count(_NODE_MODULES) - 1
 
@@ -235,12 +254,15 @@ class NpmParser:
         self, name: str, constraint: str, scope: Scope, project: _Project
     ) -> tuple[Usage, str | None]:
         found = self._resolve(project, name)
+        real = _real_name(name, found[1] if found else None, constraint)
+        alias = name if real != name else None
         if found is None:
             origin, kind = _origin_from_constraint(constraint)
             return (
                 Usage(
                     ecosystem=ECOSYSTEM_NPM,
-                    name=name,
+                    name=real,
+                    alias=alias,
                     kind=Kind.PACKAGE,
                     source_kind=project.source_kind,
                     constraint=constraint,
@@ -260,7 +282,8 @@ class NpmParser:
         return (
             Usage(
                 ecosystem=ECOSYSTEM_NPM,
-                name=name,
+                name=real,
+                alias=alias,
                 kind=Kind.PACKAGE,
                 source_kind=project.source_kind,
                 version=version if isinstance(version, str) else None,
@@ -298,9 +321,12 @@ class NpmParser:
                 scope = Scope.PEER
             else:
                 scope = Scope.RUNTIME
+            declared = _name_from_key(lock_key)
+            real = _real_name(declared, entry, None)
             usage = Usage(
                 ecosystem=ECOSYSTEM_NPM,
-                name=_name_from_key(lock_key),
+                name=real,
+                alias=declared if real != declared else None,
                 kind=Kind.PACKAGE,
                 source_kind=project.source_kind,
                 version=version,
