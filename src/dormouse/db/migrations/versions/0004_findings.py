@@ -14,6 +14,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    with op.batch_alter_table("repos") as batch:
+        batch.add_column(sa.Column("findings_checked_at", sa.DateTime(), nullable=True))
     op.create_table(
         "findings",
         sa.Column("id", sa.Integer(), nullable=False),

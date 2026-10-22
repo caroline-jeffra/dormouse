@@ -84,6 +84,8 @@ class RepoRow(Base):
     scan_dir_id: Mapped[int | None] = mapped_column(ForeignKey("scan_dirs.id", ondelete="SET NULL"))
     first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
     last_scanned_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    findings_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    """Last time findings were diffed for this repo; None until its first (baseline) check."""
 
 
 class LocationRow(Base):
