@@ -53,7 +53,7 @@ def test_one_finding_per_package_listing_its_advisories_and_fix() -> None:
     assert [a["id"] for a in finding.details["advisories"]] == ["GHSA-1", "GHSA-2"]
     assert finding.details["fix"] == {"1.0.0": "1.2.0"}
     assert finding.details["manifests"] == ["package.json", "sub/package.json"]
-    assert finding.material == {"GHSA-1", "GHSA-2", "severity:high"}
+    assert finding.material == {"GHSA-1", "GHSA-2"}
     assert finding.details["dev_only"] is False
 
 
@@ -128,7 +128,7 @@ def test_an_advisory_published_under_several_ids_counts_once() -> None:
     assert set(advisories) == {"GHSA-1", "GHSA-other"}
     assert advisories["GHSA-1"]["aliases"] == ["PYSEC-1"]
     assert advisories["GHSA-1"]["severity"] == "critical"
-    assert finding.material == {"GHSA-1", "GHSA-other", "severity:critical"}
+    assert finding.material == {"GHSA-1", "GHSA-other"}
 
 
 def test_packagist_fixes_match_registry_versions_published_with_a_v_prefix() -> None:

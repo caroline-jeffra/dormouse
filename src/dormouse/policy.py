@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dormouse.check.models import Severity
 from dormouse.check.registries import normalise_name
+from dormouse.contract.snapshot import ECOSYSTEM_NPM, ECOSYSTEM_PACKAGIST, ECOSYSTEM_PYPI
 
 if TYPE_CHECKING:
     from dormouse.config import Settings
@@ -34,19 +35,33 @@ class BumpReporting(_Strict):
     lockfile: Literal["summary", "off"] = "summary"
 
 
+_IGNORABLE_ECOSYSTEMS = {e.lower(): e for e in (ECOSYSTEM_NPM, ECOSYSTEM_PYPI, ECOSYSTEM_PACKAGIST)}
+_IGNORE_FORMAT = (
+    "expected ecosystem:name with ecosystem one of npm, PyPI, Packagist "
+    "(any case), e.g. npm:caniuse-lite"
+)
+
+
 class IgnoreRule(_Strict):
-    """Never report ``package`` (``ecosystem:name``), optionally only in one repo."""
+    """Never report ``package`` (``ecosystem:name``), optionally only in one repo.
+
+    The ecosystem is matched case-insensitively and stored in its canonical spelling.
+    """
 
     package: str
     repo: str | None = None
 
     @field_validator("package")
     @classmethod
-    def _has_ecosystem(cls, value: str) -> str:
-        ecosystem, _, name = value.partition(":")
-        if not ecosystem or not name:
-            raise ValueError("expected ecosystem:name, e.g. npm:caniuse-lite")
-        return value
+    def _canonical_ecosystem(cls, value: str) -> str:
+        raw_ecosystem, _, raw_name = value.partition(":")
+        name = raw_name.strip()
+        if not raw_ecosystem.strip() or not name:
+            raise ValueError(_IGNORE_FORMAT)
+        ecosystem = _IGNORABLE_ECOSYSTEMS.get(raw_ecosystem.strip().lower())
+        if ecosystem is None:
+            raise ValueError(f"unknown ecosystem {raw_ecosystem.strip()!r}; {_IGNORE_FORMAT}")
+        return f"{ecosystem}:{name}"
 
     def matches(self, ecosystem: str, name: str, repo: str) -> bool:
         rule_ecosystem, _, rule_name = self.package.partition(":")

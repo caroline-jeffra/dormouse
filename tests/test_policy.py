@@ -49,6 +49,9 @@ def test_yaml_overrides_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         {"active_days": -1},
         {"cve": {"direct": "severe"}},
         {"ignore": [{"package": "no-ecosystem"}]},
+        {"ignore": [{"package": "cargo:serde"}]},
+        {"ignore": [{"package": " :name"}]},
+        {"ignore": [{"package": "npm: "}]},
         {"unknown": 1},
     ],
 )
@@ -91,6 +94,31 @@ def test_ignore_rules_match_by_ecosystem_name_and_optional_repo() -> None:
     assert is_ignored(policy, "PyPI", "foo-bar", repo="h/o/any")
     assert is_ignored(policy, "Packagist", "Acme/X", repo="h/o/app")
     assert not is_ignored(policy, "Packagist", "acme/x", repo="h/o/other")
+
+
+def test_ignore_rule_ecosystems_are_case_insensitive_and_canonicalised() -> None:
+    policy = Policy.model_validate(
+        {
+            "ignore": [
+                {"package": "pypi:requests"},
+                {"package": " packagist : monolog/monolog "},
+                {"package": "NPM:left-pad"},
+            ]
+        }
+    )
+    assert [r.package for r in policy.ignore] == [
+        "PyPI:requests",
+        "Packagist:monolog/monolog",
+        "npm:left-pad",
+    ]
+    assert is_ignored(policy, "PyPI", "Requests", repo="h/o/any")
+    assert is_ignored(policy, "Packagist", "monolog/monolog", repo="h/o/any")
+    assert is_ignored(policy, "npm", "left-pad", repo="h/o/any")
+
+
+def test_an_unknown_ignore_ecosystem_is_named_in_the_error() -> None:
+    with pytest.raises(ValidationError, match="unknown ecosystem 'cargo'"):
+        Policy.model_validate({"ignore": [{"package": "cargo:serde"}]})
 
 
 def test_effective_policy_is_the_global_policy_for_now() -> None:

@@ -222,3 +222,52 @@ def test_churn_replay_has_no_spurious_resolve_reopen_pairs(engine: Engine) -> No
     findings = store.findings(now=T0, include_resolved=True)
     assert len(findings) == 4
     assert all(f.resolved_at is None for f in findings)
+
+
+def _vuln_world(severity: Severity) -> tuple[FakeState, list[Usage]]:
+    state = FakeState()
+    state.add_package("npm", "axios", "1.0.0", "1.2.0")
+    state.add_answer("npm", "axios", "1.0.0", "GHSA-1")
+    state.add_advisory("GHSA-1", severity, fixed="1.2.0")
+    return state, [package("axios")]
+
+
+def test_an_advisory_rescored_downwards_is_not_news_and_stays_ignored(engine: Engine) -> None:
+    store = FindingStore(engine)
+    state, usages = _vuln_world(Severity.HIGH)
+    store.apply(REPO, diff_repo(context(usages, state)), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    state.add_advisory("GHSA-1", Severity.MODERATE, fixed="1.2.0")
+    changes = store.apply(REPO, diff_repo(context(usages, state)), now=T0 + DAY)
+    assert changes == Changes(unchanged=1)
+    [after] = store.findings(now=T0 + DAY)
+    assert (after.severity, after.changed_at) == (Severity.MODERATE, T0)
+    assert after.suppressed_by is not None
+
+
+def test_an_advisory_rescored_upwards_is_still_news(engine: Engine) -> None:
+    store = FindingStore(engine)
+    state, usages = _vuln_world(Severity.MODERATE)
+    store.apply(REPO, diff_repo(context(usages, state)), now=T0)
+    state.add_advisory("GHSA-1", Severity.CRITICAL, fixed="1.2.0")
+    changes = store.apply(REPO, diff_repo(context(usages, state)), now=T0 + DAY)
+    assert changes == Changes(changed=1)
+    [after] = store.findings(now=T0 + DAY)
+    assert (after.changed_at, after.change_summary) == (T0 + DAY, "severity moderate -> critical")
+
+
+def test_rows_stored_with_severity_in_their_material_stay_quiet_and_ignored(
+    engine: Engine,
+) -> None:
+    store = FindingStore(engine)
+    legacy = _candidate("npm|axios", Severity.HIGH, "GHSA-1", "severity:high")
+    store.apply(REPO, _result(legacy), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    state, usages = _vuln_world(Severity.MODERATE)
+    changes = store.apply(REPO, diff_repo(context(usages, state)), now=T0 + DAY)
+    assert changes == Changes(unchanged=1)
+    [after] = store.findings(now=T0 + DAY)
+    assert after.changed_at == T0
+    assert after.suppressed_by is not None

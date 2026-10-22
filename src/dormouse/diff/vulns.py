@@ -113,7 +113,9 @@ def _candidate(
             "direct": any(u.direct for u in using),
             "manifests": sorted({u.manifest_path for u in using}),
         },
-        material=frozenset(reported) | {f"severity:{worst}"},
+        # Severity is not material: a raise is news via the rank check in the finding store,
+        # and a downgrade must neither mark the finding changed nor lift an ignore-version.
+        material=frozenset(reported),
     )
 
 

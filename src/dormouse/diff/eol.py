@@ -135,7 +135,8 @@ def eol_findings(ctx: RepoContext) -> DiffResult:
                 "manifest": usage.manifest_path,
                 "latest_in_cycle": release.latest,
             },
-            material=frozenset({f"cycle:{release.cycle}", f"severity:{severity}"}),
+            # Severity is not material: a raise is news via the finding store's rank check.
+            material=frozenset({f"cycle:{release.cycle}"}),
         )
         if subject not in worst or candidate.severity.rank > worst[subject].severity.rank:
             worst[subject] = candidate

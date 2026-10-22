@@ -47,5 +47,5 @@ policy:
   bumps:
     constraint: individual   # individual | off
     lockfile: summary        # summary | off
-  ignore:
+  ignore:                    # ecosystem:name; ecosystem is npm, PyPI or Packagist (any case)
     - { package: "npm:caniuse-lite" }
