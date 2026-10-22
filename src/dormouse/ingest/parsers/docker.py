@@ -1,7 +1,8 @@
 """Docker parser: Dockerfiles and Compose files. Pure; a deliberately small Dockerfile reader.
 
 Only global ``ARG`` defaults (those before the first ``FROM``) are substituted; any other
-variable leaves the reference ``unresolved`` with the original text in ``raw``.
+variable, even one with an inline fallback outside the tag, leaves the reference
+``unresolved`` with the original text in ``raw``.
 """
 
 import re
@@ -40,6 +41,11 @@ class _OverflowError(Exception):
 def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
     """Substitute ``$VAR``/``${VAR}``/``${VAR:-d}``/``${VAR:+a}``; report if any stayed unknown.
 
+    A variable missing from ``env`` makes the result unresolved even when the reference gives a
+    fallback (``${VAR:-d}``): the fallback is a guess at a value only the build environment knows.
+    The one exception is a fallback wholly inside the tag (``node:${V:-20}``), which cannot
+    change the registry or repository and so is applied.
+
     A text, or an expansion of it, longer than ``MAX_EXPANDED`` is returned unexpanded and
     reported unresolved; the oversized string is never built.
     """
@@ -47,10 +53,24 @@ def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
         return text, True
     unresolved = False
     grown = 0
+    # Whether the output so far ends inside the tag (a ``:`` after its last ``/``), and where
+    # the previous match ended; tracked on the expanded output, so it stays linear.
+    in_tag = False
+    last = 0
+
+    def track(chunk: str) -> None:
+        nonlocal in_tag
+        if "/" in chunk:
+            in_tag = ":" in chunk.rsplit("/", 1)[1]
+        elif ":" in chunk:
+            in_tag = True
 
     def replace(match: re.Match[str]) -> str:
-        nonlocal grown
+        nonlocal grown, last
+        track(match.string[last : match.start()])
         value = substitute(match)
+        track(value)
+        last = match.end()
         # Output so far is at most ``len(text) + grown``; abort before it can pass the cap.
         grown += len(value) - len(match[0])
         if len(text) + grown > MAX_EXPANDED:
@@ -65,13 +85,18 @@ def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
         op = parts["op"] if parts else None
         arg = (parts["arg"] or "") if parts else ""
         value = env.get(name) if name else None
+        # An unknown variable is unresolved even with a fallback, unless it sits wholly in the
+        # tag: elsewhere the real value may name a private registry or repository, so the
+        # fallback must not pass for the image actually used.
+        if value is None:
+            if not (op and in_tag and "/" not in arg):
+                unresolved = True
+                return match[0]
+            value = ""  # unset: every fallback form below then applies as for an empty value
         if op in ("-", ":-") and not value:
             return arg
         if op in ("+", ":+"):
             return arg if value else ""
-        if value is None:
-            unresolved = True
-            return match[0]
         return value
 
     # A ``${`` with no ``}`` after it can never match, but the regex would scan to the end of
@@ -79,7 +104,9 @@ def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
     # ``$NAME`` can match, so split there and give the tail the pattern that cannot rescan.
     cut = text.rfind("}") + 1
     try:
-        expanded = _VAR.sub(replace, text[:cut]) + _BARE.sub(replace, text[cut:])
+        head = _VAR.sub(replace, text[:cut])
+        last = 0  # bare references in the tail carry no fallback, so ``in_tag`` is unused there
+        expanded = head + _BARE.sub(replace, text[cut:])
     except _OverflowError:
         return text, True
     return expanded, unresolved

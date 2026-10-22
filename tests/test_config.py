@@ -1,3 +1,5 @@
+from datetime import timedelta
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,10 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DORMOUSE_CONFIG",
         "DORMOUSE_MAX_TREE_PATHS",
         "DORMOUSE_MAX_READ_BYTES",
+        "DORMOUSE_CHECK_WORKERS",
+        "DORMOUSE_CHECK_CACHE_TTL",
+        "DORMOUSE_CHECK_TIMEOUT",
+        "DORMOUSE_CHECK_USER_AGENT",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -108,3 +114,39 @@ def test_scan_workers_default_is_bounded_and_overridable(
     monkeypatch.setenv("DORMOUSE_SCAN_WORKERS", "0")
     with pytest.raises(ValidationError):
         load_settings(None)
+
+
+def test_check_settings_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = load_settings(None)
+    assert settings.check_workers == 8
+    assert settings.check_cache_ttl == timedelta(hours=6)
+    assert settings.check_timeout == 30.0
+    assert settings.check_user_agent == (
+        f"dormouse/{version('dormouse')} (+https://github.com/caroline-jeffra/dormouse)"
+    )
+    assert "@" not in settings.check_user_agent
+    assert settings.http_cache_dir == settings.data_dir / "http-cache"
+
+
+def test_check_settings_from_yaml_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text("check_workers: 3\ncheck_cache_ttl: PT2H\ncheck_user_agent: probe/1\n")
+    assert load_settings(cfg).check_cache_ttl == timedelta(hours=2)
+    monkeypatch.setenv("DORMOUSE_CHECK_TIMEOUT", "5.5")
+    monkeypatch.setenv("DORMOUSE_CHECK_CACHE_TTL", "60")
+    settings = load_settings(cfg)
+    assert settings.check_workers == 3
+    assert settings.check_cache_ttl == timedelta(seconds=60)
+    assert settings.check_timeout == 5.5
+    assert settings.check_user_agent == "probe/1"
+
+
+@pytest.mark.parametrize(
+    "line", ["check_workers: 0", "check_timeout: 0", "check_cache_ttl: -5", "check_cache_ttl: 0"]
+)
+def test_check_settings_are_validated(tmp_path: Path, line: str) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text(line + "\n")
+    with pytest.raises(ValidationError):
+        load_settings(cfg)

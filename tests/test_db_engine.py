@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 from alembic.autogenerate import compare_metadata
+from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -16,12 +18,23 @@ from dormouse.db.models import Base, RepoRow, SnapshotRow, UsageRow
 NOW = datetime(2024, 1, 1, tzinfo=UTC)
 
 
+def _head() -> str:
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    head = ScriptDirectory.from_config(config).get_current_head()
+    assert head is not None
+    return head
+
+
+HEAD = _head()
+
+
 def test_open_migrates_an_empty_database_to_head(tmp_path: Path) -> None:
     engine = open_engine(tmp_path / "data" / "dormouse.db")
     tables = set(inspect(engine).get_table_names())
     assert {"scan_dirs", "categories", "repos", "repo_locations", "snapshots", "usages"} <= tables
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
 
 
 def test_reopening_is_idempotent(tmp_path: Path) -> None:
@@ -133,8 +146,8 @@ _FAILING = """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0003"
-down_revision = "0002"
+revision = "9999"
+down_revision = "{head}"
 branch_labels = None
 depends_on = None
 
@@ -149,8 +162,8 @@ _PROBE = """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0003"
-down_revision = "0002"
+revision = "9999"
+down_revision = "{head}"
 branch_labels = None
 depends_on = None
 
@@ -168,13 +181,13 @@ def _tables(engine: Engine) -> set[str]:
 def test_a_failing_migration_leaves_the_database_at_the_prior_revision(tmp_path: Path) -> None:
     engine = open_engine(tmp_path / "d.db")
     tables_before = _tables(engine)
-    scripts = _scripts_with(tmp_path, {"0003_boom.py": _FAILING})
+    scripts = _scripts_with(tmp_path, {"9999_boom.py": _FAILING.format(head=HEAD)})
     with pytest.raises(RuntimeError, match="interrupted"):
         migrate(engine, scripts)
     assert _tables(engine) == tables_before
     assert "extra" not in {c["name"] for c in inspect(engine).get_columns("repos")}
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
 
 
 def test_a_failing_first_migration_leaves_an_empty_database(tmp_path: Path) -> None:
@@ -199,7 +212,7 @@ def test_foreign_keys_are_off_inside_a_migration_and_on_for_normal_sessions(
     tmp_path: Path,
 ) -> None:
     engine = open_engine(tmp_path / "d.db")
-    migrate(engine, _scripts_with(tmp_path, {"0003_probe.py": _PROBE}))
+    migrate(engine, _scripts_with(tmp_path, {"9999_probe.py": _PROBE.format(head=HEAD)}))
     with engine.connect() as conn:
         assert conn.execute(text("SELECT v FROM fk_probe")).scalar() == 0
         assert conn.execute(text("PRAGMA foreign_keys")).scalar() == 1
@@ -212,4 +225,4 @@ def test_concurrent_first_opens_serialise_instead_of_racing(tmp_path: Path) -> N
     with ThreadPoolExecutor(max_workers=4) as pool:
         engines = list(pool.map(lambda _: open_engine(path), range(4)))
     with engines[0].connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD

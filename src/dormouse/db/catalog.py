@@ -86,6 +86,7 @@ class Catalog:
         *,
         now: datetime,
         unreadable: Collection[str] = (),
+        also_present: Collection[str] = (),
     ) -> list[SnapshotWarning]:
         """Upsert repos and locations seen under ``scan_dir`` and mark vanished ones missing.
 
@@ -95,7 +96,9 @@ class Catalog:
         When a known checkout now reports a different identity (its remote was renamed or
         moved), the repo is re-keyed in place if that checkout was its only live one and the
         new identity is not already a repo; otherwise the two stay separate. Either way an
-        ``identity-changed`` warning is returned.
+        ``identity-changed`` warning is returned. ``also_present`` names identities seen in
+        other scan directories during the same pass, so a fork repointed here never takes
+        over an upstream re-cloned elsewhere.
         """
         warnings: list[SnapshotWarning] = []
         with Session(self._engine) as session, session.begin():
@@ -105,7 +108,7 @@ class Catalog:
                 session.add(directory)
                 session.flush()
             seen_paths = set(unreadable)
-            self._handle_identity_changes(session, found, warnings)
+            self._handle_identity_changes(session, found, warnings, also_present)
             for item in found:
                 seen_paths.add(item.host_path)
                 repo = session.scalar(select(RepoRow).where(RepoRow.identity == item.identity))
@@ -140,9 +143,18 @@ class Catalog:
 
     @staticmethod
     def _handle_identity_changes(
-        session: Session, found: list[FoundRepo], warnings: list[SnapshotWarning]
+        session: Session,
+        found: list[FoundRepo],
+        warnings: list[SnapshotWarning],
+        also_present: Collection[str] = (),
     ) -> None:
-        """Re-key repos whose only live checkouts all report one new, unclaimed identity."""
+        """Re-key repos whose only live checkouts all report one new, unclaimed identity.
+
+        A repo whose old identity is still reported by another checkout in this discovery is
+        never re-keyed: that is a fork workflow (one checkout repointed, upstream cloned
+        again), and upstream keeps its tracking and history.
+        """
+        reported = {item.identity for item in found} | set(also_present)
         changed: dict[int, list[FoundRepo]] = {}
         repos: dict[int, RepoRow] = {}
         for item in found:
@@ -170,7 +182,8 @@ class Catalog:
                 new is not None
                 and session.scalar(select(RepoRow.id).where(RepoRow.identity == new)) is not None
             )
-            rekey = new is not None and not taken and live <= moving
+            still_present = old in reported
+            rekey = new is not None and not taken and not still_present and live <= moving
             if rekey:
                 repo.identity = str(new)
                 session.flush()
@@ -179,6 +192,8 @@ class Catalog:
                     outcome = "re-keyed in place, category, tracking and history kept"
                 elif session.scalar(select(RepoRow.id).where(RepoRow.identity == item.identity)):
                     outcome = f"{item.identity} is already a separate repo, kept separate"
+                elif still_present and live <= moving:
+                    outcome = f"{old} is still present at another checkout, kept separate"
                 else:
                     outcome = f"{old} has other live checkouts, kept separate"
                 warnings.append(

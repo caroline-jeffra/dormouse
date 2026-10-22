@@ -13,7 +13,7 @@ from dormouse.db.catalog import Catalog
 from dormouse.db.engine import open_engine
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import GitError, GitRepo
-from dormouse.services import discover, scan_tracked
+from dormouse.services import discover, rediscover, scan_tracked
 from dormouse.sources.local import LocalMountSource
 from tests.conftest import commit_files, fake_origin, git
 
@@ -371,3 +371,63 @@ def test_a_renamed_remote_is_rekeyed_and_reported_by_discover(
     assert [(r.identity, r.category, r.tracked) for r in result.repos] == [(new, "active", True)]
     assert [w.code for w in result.warnings] == ["identity-changed"]
     assert [r.identity for r in Catalog(engine).list_repos()] == [new]
+
+
+def test_each_repo_is_saved_as_soon_as_it_finishes(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "code"
+    _add_repo(root, init_repo, "fast", {"composer.json": COMPOSER})
+    _add_repo(root, init_repo, "slow", {"composer.json": COMPOSER})
+    settings = Settings(data_dir=tmp_path / "data", scan_workers=2)
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    for repo in Catalog(engine).list_repos():
+        Catalog(engine).track(repo.identity, category="c", now=T0)
+
+    release = threading.Event()
+    real_scan = LocalMountSource.scan
+
+    def gated_scan(self: LocalMountSource, path: str, **kw: object) -> object:
+        if path.endswith("slow"):
+            assert release.wait(timeout=10)
+        return real_scan(self, path, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(LocalMountSource, "scan", gated_scan)
+    runner = threading.Thread(
+        target=scan_tracked, kwargs={"settings": settings, "engine": engine, "now": T0}
+    )
+    runner.start()
+    store = SnapshotStore(engine)
+    try:
+        deadline = time.monotonic() + 10
+        while store.latest("gitlab.example.com/example-org/fast") is None:
+            assert time.monotonic() < deadline, "fast repo was not saved while slow one ran"
+            time.sleep(0.02)
+        assert store.latest("gitlab.example.com/example-org/slow") is None
+    finally:
+        release.set()
+        runner.join(timeout=10)
+    assert store.latest("gitlab.example.com/example-org/slow") is not None
+
+
+def test_rediscovery_keeps_upstream_when_its_reclone_is_in_another_scan_dir(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    checkout = _add_repo(first, init_repo, "app", {"composer.json": COMPOSER})
+    second.mkdir()
+    discover(str(first), settings=settings, engine=engine, now=T0)
+    discover(str(second), settings=settings, engine=engine, now=T0)
+    upstream = "gitlab.example.com/example-org/app"
+    Catalog(engine).track(upstream, category="c", now=T0)
+    # Repoint the checkout to a fork, and re-clone upstream into the second scan dir.
+    git(checkout, "remote", "set-url", "origin", "git@gitlab.example.com:me/app.git")
+    _add_repo(second, init_repo, "app-upstream", {"composer.json": COMPOSER})
+    reclone = second / "app-upstream"
+    git(reclone, "remote", "set-url", "origin", "git@gitlab.example.com:example-org/app.git")
+
+    rediscover(settings=settings, engine=engine, now=T0)
+
+    repos = {r.identity: r for r in Catalog(engine).list_repos()}
+    assert (repos[upstream].tracked, repos[upstream].path) == (True, str(reclone))
+    assert repos["gitlab.example.com/me/app"].tracked is False

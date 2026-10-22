@@ -12,6 +12,8 @@ dependencies = [
     "sqlalchemy",
     "alembic",
     "packaging",
+    "httpx>=0.28.1",
+    "cvss>=3.6",
 ]
 
 [project.scripts]
@@ -27,6 +29,7 @@ dev = [
     "ruff",
     "mypy",
     "types-pyyaml",
+    "respx>=0.23.1",
 ]
 
 [tool.ruff]
@@ -48,9 +51,16 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code"]
 files = ["src", "tests"]
 
+[[tool.mypy.overrides]]
+module = ["cvss", "cvss.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 addopts = "--strict-markers --strict-config"
 xfail_strict = true
 filterwarnings = ["error"]
 testpaths = ["tests"]
-markers = ["corpus: reads real repos via DORMOUSE_CORPUS (local only)"]
+markers = [
+    "corpus: reads real repos via DORMOUSE_CORPUS (local only)",
+    "network: calls the real public APIs; runs only with DORMOUSE_NETWORK=1",
+]

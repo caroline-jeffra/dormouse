@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from dormouse.parallel import Failed, map_isolated
+from dormouse.parallel import Failed, iter_isolated, map_isolated
 
 
 def test_results_keep_input_order_whatever_the_worker_count() -> None:
@@ -56,3 +56,44 @@ def test_concurrency_is_bounded_by_the_worker_count() -> None:
 @pytest.mark.parametrize("workers", [0, -1])
 def test_nonpositive_workers_fall_back_to_sequential(workers: int) -> None:
     assert map_isolated(lambda n: n, [1, 2], workers=workers) == [1, 2]
+
+
+def test_iter_isolated_yields_each_item_as_it_completes() -> None:
+    release = threading.Event()
+
+    def work(n: int) -> int:
+        if n == 0:
+            assert release.wait(timeout=5)
+        return n
+
+    results = iter_isolated(work, [0, 1], workers=2)
+    assert next(results) == (1, 1)
+    release.set()
+    assert list(results) == [(0, 0)]
+
+
+def test_iter_isolated_is_lazy_when_sequential() -> None:
+    calls: list[int] = []
+
+    def work(n: int) -> int:
+        calls.append(n)
+        return n
+
+    results = iter_isolated(work, [1, 2, 3], workers=1)
+    assert next(results) == (0, 1)
+    assert calls == [1]
+
+
+def test_stopping_early_does_not_wait_for_queued_items() -> None:
+    started: list[int] = []
+
+    def work(n: int) -> int:
+        started.append(n)
+        time.sleep(0.2)
+        return n
+
+    begin = time.monotonic()
+    for _ in iter_isolated(work, list(range(20)), workers=2):
+        break
+    assert time.monotonic() - begin < 1.5
+    assert len(started) < 20

@@ -1,18 +1,22 @@
 """Use cases shared by the CLI and, from M3, the HTTP API."""
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import Engine
 
+from dormouse.check.run import Checker, CheckReport
+from dormouse.check.store import StateStore
 from dormouse.config import Settings
 from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import require_git_version
-from dormouse.parallel import Failed, map_isolated
-from dormouse.sources.base import RepoSource
+from dormouse.http import HttpClient
+from dormouse.parallel import Failed, iter_isolated
+from dormouse.sources.base import Discovery, RepoSource
 from dormouse.sources.local import LocalMountSource
 
 
@@ -47,8 +51,18 @@ def discover(
 ) -> DiscoverResult:
     """Find repos under ``host_path`` and record them in the catalog."""
     require_git_version()
-    now = now or datetime.now(UTC)
     discovery = _source(settings, source).discover(host_path)
+    return _record(host_path, discovery, engine=engine, now=now or datetime.now(UTC))
+
+
+def _record(
+    host_path: str,
+    discovery: Discovery,
+    *,
+    engine: Engine,
+    now: datetime,
+    also_present: Collection[str] = (),
+) -> DiscoverResult:
     found = discovery.repos
     catalog = Catalog(engine)
     warnings = catalog.record_discovery(
@@ -56,6 +70,7 @@ def discover(
         [FoundRepo(f.identity, f.name, f.remote_url, f.host_path, f.last_fetch_at) for f in found],
         now=now,
         unreadable=[f.host_path for f in discovery.failed],
+        also_present=also_present,
     )
     identities = {f.identity for f in found}
     counts = {i: sum(1 for f in found if f.identity == i) for i in identities}
@@ -65,6 +80,17 @@ def discover(
         failed=[(f.host_path, f.error) for f in discovery.failed],
         warnings=warnings,
     )
+
+
+def rediscover(*, settings: Settings, engine: Engine, now: datetime) -> list[DiscoverResult]:
+    """Walk every stored scan directory, then record them all knowing what each one holds."""
+    require_git_version()
+    source = _source(settings, None)
+    walks = [(d.host_path, source.discover(d.host_path)) for d in Catalog(engine).list_scan_dirs()]
+    present = {f.identity for _, walk in walks for f in walk.repos}
+    return [
+        _record(path, walk, engine=engine, now=now, also_present=present) for path, walk in walks
+    ]
 
 
 @dataclass
@@ -100,12 +126,14 @@ def scan_tracked(
             to_scan.append((repo, repo.path))
 
     # Git and parsing run on worker threads; every database write below stays on this one.
-    outcomes = map_isolated(
+    # Each repo is saved as soon as it finishes, so an interrupted scan keeps what it did.
+    outcomes = iter_isolated(
         lambda item: src.scan(item[1], identity=item[0].identity, now=now),
         to_scan,
         workers=settings.scan_workers,
     )
-    for (repo, _), outcome in zip(to_scan, outcomes, strict=True):
+    for index, outcome in outcomes:
+        repo = to_scan[index][0]
         try:
             if isinstance(outcome, Failed):
                 raise outcome.error
@@ -123,6 +151,7 @@ def scan_tracked(
         else:
             report.scanned += 1
             report.changed += int(result.changed)
+    report.failed.sort()
     return report
 
 
@@ -142,3 +171,63 @@ def inventory(engine: Engine, *, identity: str | None = None) -> list[InventoryE
         else [r for r in repos if r.tracked]
     )
     return [InventoryEntry(repo=r, snapshot=store.latest(r.identity)) for r in chosen]
+
+
+def http_client(settings: Settings) -> HttpClient:
+    return HttpClient(
+        cache_dir=settings.http_cache_dir,
+        ttl=settings.check_cache_ttl,
+        timeout=settings.check_timeout,
+        user_agent=settings.check_user_agent,
+        pool_size=settings.check_workers,
+    )
+
+
+@dataclass
+class CheckResult:
+    check: CheckReport
+    scan: ScanReport | None = None
+    discover_failed: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        scan_failed = bool(self.scan and self.scan.failed)
+        return not (scan_failed or self.discover_failed or self.check.failed)
+
+
+def check(
+    *,
+    settings: Settings,
+    engine: Engine,
+    scan: bool = True,
+    client: HttpClient | None = None,
+    now: datetime | None = None,
+) -> CheckResult:
+    """Re-discover the scan directories, scan tracked repos, then look up their dependencies.
+
+    With ``scan=False`` the latest stored snapshots are checked as they are.
+    """
+    now = now or datetime.now(UTC)
+    catalog = Catalog(engine)
+    discover_failed: list[tuple[str, str]] = []
+    scan_report = None
+    if scan:
+        for found in rediscover(settings=settings, engine=engine, now=now):
+            discover_failed.extend(found.failed)
+        scan_report = scan_tracked(settings=settings, engine=engine, now=now)
+    snapshots = SnapshotStore(engine)
+    usages = [u for r in catalog.list_repos(tracked=True) for u in snapshots.usages(r.identity)]
+    owned = client is None
+    client = client or http_client(settings)
+    try:
+        checker = Checker(
+            store=StateStore(engine),
+            client=client,
+            workers=settings.check_workers,
+            osv_ttl=settings.check_cache_ttl,
+        )
+        report = checker.run(usages, now=now)
+    finally:
+        if owned:
+            client.close()
+    return CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)

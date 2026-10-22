@@ -5,11 +5,13 @@
 that mirrors ``Usage.key`` works: SQLite treats NULLs as distinct inside unique indexes.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
+    JSON,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -159,3 +161,122 @@ class UsageRow(Base):
         ),
         Index("ix_usages_ecosystem_name", "ecosystem", "name"),
     )
+
+
+class PackageRow(Base):
+    """Registry state of one package (``check.models.PackageState``)."""
+
+    __tablename__ = "packages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ecosystem: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    latest_stable: Mapped[str | None] = mapped_column(String)
+    versions: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    repository_url: Mapped[str | None] = mapped_column(String)
+    abandoned: Mapped[bool] = mapped_column(Boolean, default=False)
+    checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    error: Mapped[str | None] = mapped_column(Text)
+    error_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+    __table_args__ = (UniqueConstraint("ecosystem", "name", name="uq_packages_key"),)
+
+
+class VersionCheckRow(Base):
+    """When OSV was last asked about one concrete version, so "clean" differs from "unknown"."""
+
+    __tablename__ = "version_checks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ecosystem: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    version: Mapped[str] = mapped_column(String)
+    checked_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+    __table_args__ = (
+        UniqueConstraint("ecosystem", "name", "version", name="uq_version_checks_key"),
+    )
+
+
+class AdvisoryRow(Base):
+    __tablename__ = "advisories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    osv_id: Mapped[str] = mapped_column(String, unique=True)
+    modified: Mapped[datetime] = mapped_column(UtcDateTime)
+    withdrawn: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    aliases: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    summary: Mapped[str | None] = mapped_column(Text)
+    severity: Mapped[str | None] = mapped_column(String)
+    affected: Mapped[list[Any]] = mapped_column(JSON, default=list)
+
+
+class VersionAdvisoryRow(Base):
+    """One advisory affecting one concrete version; replaced as a set per version."""
+
+    __tablename__ = "version_advisories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ecosystem: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    version: Mapped[str] = mapped_column(String)
+    osv_id: Mapped[str] = mapped_column(String)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "ecosystem", "name", "version", "osv_id", name="uq_version_advisories_key"
+        ),
+    )
+
+
+class ImageRow(Base):
+    __tablename__ = "images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    registry_host: Mapped[str] = mapped_column("registry", String)
+    repository: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    tags: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    error: Mapped[str | None] = mapped_column(Text)
+    error_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+    __table_args__ = (UniqueConstraint("registry", "repository", name="uq_images_key"),)
+
+
+class EolReleaseRow(Base):
+    __tablename__ = "eol_releases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product: Mapped[str] = mapped_column(String)
+    cycle: Mapped[str] = mapped_column(String)
+    eol_from: Mapped[date | None] = mapped_column(Date)
+    is_eol: Mapped[bool] = mapped_column(Boolean, default=False)
+    latest: Mapped[str | None] = mapped_column(String)
+    fetched_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+    __table_args__ = (UniqueConstraint("product", "cycle", name="uq_eol_releases_key"),)
+
+
+class EolIdentifierRow(Base):
+    """A purl that endoflife.date maps to one of its products."""
+
+    __tablename__ = "eol_identifiers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purl: Mapped[str] = mapped_column(String, unique=True)
+    product: Mapped[str] = mapped_column(String)
+
+
+class CheckRunRow(Base):
+    __tablename__ = "check_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    sources: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    counts: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
