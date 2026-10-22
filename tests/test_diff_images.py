@@ -53,3 +53,28 @@ def test_active_repos_unknown_and_unresolvable_images() -> None:
     assert (gone.produced, gone.unknown) == ([], set())
     private = image("grp/img", "1.0", registry="registry.gitlab.example.com")
     assert image_bumps(context([private], FakeState())).unknown == set()
+
+
+def test_date_stamped_tags_are_never_bump_targets() -> None:
+    state = _state(("3", "3.20", "20250108", "20250115"))
+    assert image_bumps(context([image("php", "3")], state)).produced == []
+    [finding] = image_bumps(context([image("php", "3")], _state(("3", "4", "20250108")))).produced
+    assert finding.details["latest"] == "4"
+
+
+def test_a_date_stamped_current_tag_gets_no_bump_as_new_stamps_arrive() -> None:
+    usage = image("php", "20240101")
+    for tags in [("20240101", "20250108"), ("20240101", "20250108", "20250115", "2026")]:
+        assert image_bumps(context([usage], _state(tags))).produced == []
+
+
+def test_a_six_digit_first_part_is_a_date_scheme_even_with_leading_zeros() -> None:
+    state = _state(("1", "2", "000001"))
+    [finding] = image_bumps(context([image("php", "1")], state)).produced
+    assert finding.details["latest"] == "2"
+
+
+def test_variant_text_does_not_count_towards_a_date_stamp() -> None:
+    state = _state(("8-fpm-alpine", "9-fpm-alpine", "20250108-fpm-alpine"))
+    [finding] = image_bumps(context([image("php", "8-fpm-alpine")], state)).produced
+    assert finding.details["latest"] == "9-fpm-alpine"

@@ -1,19 +1,36 @@
 """Image bumps: a newer tag with the same variant (``8.2-fpm-alpine`` -> ``8.3-fpm-alpine``)."""
 
+import re
+
 from dormouse.check.images import PUBLIC_REGISTRIES, TagVersion, normalise_image, split_tag
 from dormouse.check.models import Severity, TargetStatus
 from dormouse.diff.model import Candidate, DiffResult, FindingType, RepoContext, subject_key
 from dormouse.policy import ActivityMode
 
 _LEVELS = ("major", "minor")
+DATE_DIGITS = 6
+"""A first version part this long is a date or build stamp (``20250108``), not a version."""
+_FIRST_PART = re.compile(r"v?(\d+)", re.ASCII)
+
+
+def _date_stamped(tag: TagVersion) -> bool:
+    first = _FIRST_PART.match(tag.tag)
+    return first is not None and len(first[1]) >= DATE_DIGITS
 
 
 def _newer(current: TagVersion, tags: tuple[str, ...]) -> TagVersion | None:
-    """The newest tag with the same variant and the same number of version parts."""
+    """The newest tag with the same variant and the same number of version parts.
+
+    Date-stamped tags are never compared: against a version they look like a huge major
+    bump, and between themselves every nightly build would be news.
+    """
+    if _date_stamped(current):
+        return None
     candidates = [
         split
         for tag in tags
         if (split := split_tag(tag)) is not None
+        and not _date_stamped(split)
         and split.variant == current.variant
         and len(split.numbers) == len(current.numbers)
         and split.numbers > current.numbers
