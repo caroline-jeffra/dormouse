@@ -100,7 +100,9 @@ class Scheduler:
     def tick(self, now: datetime) -> list[str]:
         """Run every due job, the check first; returns the names of the jobs that ran."""
         ran = []
-        for job in self._jobs():
+        jobs = self._jobs()
+        self._forget_except({j.name for j in jobs})
+        for job in jobs:
             if self._stop.is_set():
                 break
             if self._due(job, now) and self._run(job, now):
@@ -128,8 +130,12 @@ class Scheduler:
         # Walk the cron on the local wall clock, then place the slot in the zone: an hour
         # repeated when clocks go back then runs once, and a skipped one runs at the jump.
         zone = self._settings.schedule.zone
-        wall = last_run.astimezone(zone).replace(tzinfo=None)
-        slot = croniter(job.cron, wall).get_next(datetime).replace(tzinfo=zone)
+        # A last run in the second pass of a repeated hour has the same wall time as the
+        # first, so skip any slot that is not after it in real time.
+        slots = croniter(job.cron, last_run.astimezone(zone).replace(tzinfo=None))
+        slot = slots.get_next(datetime).replace(tzinfo=zone)
+        while slot <= last_run:
+            slot = slots.get_next(datetime).replace(tzinfo=zone)
         return now >= slot
 
     def _run(self, job: _Job, now: datetime) -> bool:
@@ -166,6 +172,13 @@ class Scheduler:
     def _state(self, job: str) -> ScheduleStateRow | None:
         with Session(self._engine, expire_on_commit=False) as session:
             return session.scalar(select(ScheduleStateRow).where(ScheduleStateRow.job == job))
+
+    def _forget_except(self, jobs: set[str]) -> None:
+        """Drop the state of feeds that are gone, so one that returns starts at its next slot."""
+        with Session(self._engine) as session, session.begin():
+            for row in session.scalars(select(ScheduleStateRow)):
+                if row.job not in jobs:
+                    session.delete(row)
 
     def _save(
         self, job: str, *, last_run_at: datetime | None, attempts: int, retry_at: datetime | None

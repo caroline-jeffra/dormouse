@@ -55,6 +55,8 @@ Each category has its own feed; system news has the `system` feed. Digests with 
 ```bash
 cp dormouse.example.yml dormouse.yml   # set mounts: host_path ~/code -> container_path /host/code
 docker compose up -d
+docker compose exec dormouse dormouse repos discover "$HOME/code"   # host paths, as in the UI
+docker compose exec dormouse dormouse repos track <repo> --category <name>
 ```
 
 The image runs as uid 10001 on Debian trixie (git 2.47). `compose.yml` mounts `~/code` read-only, keeps the database and HTTP cache in the `dormouse-data` volume, and publishes port 8080 on `127.0.0.1` only; inside the container the server binds `0.0.0.0`, which is safe only because of that publish. The container has no repo credentials and never fetches.

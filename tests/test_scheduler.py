@@ -168,3 +168,28 @@ def test_start_and_stop_run_the_loop_on_a_thread(engine: Engine) -> None:
     states.append(scheduler.running)
     assert states == [True, False]
     assert calls.names() == ["check"]
+
+
+def test_a_run_in_the_second_pass_of_a_repeated_hour_does_not_loop(engine: Engine) -> None:
+    calls = Calls()
+    scheduler = _scheduler(engine, calls, timezone="America/New_York", check="*/15 * * * *")
+    # 01:40 EST on 2026-11-01 is the second 01:40 that night (06:40 UTC).
+    second_pass = datetime(2026, 11, 1, 6, 40, tzinfo=UTC)
+    scheduler.tick(second_pass)
+    calls.log.clear()
+    for minute in range(1, 31):
+        scheduler.tick(second_pass + timedelta(minutes=minute))
+    # No run per tick: the rest of the repeated hour maps to its first pass, already past,
+    # so the next run is 02:00 EST.
+    assert [t for _, t in calls.log] == [datetime(2026, 11, 1, 7, 0, tzinfo=UTC)]
+
+
+def test_a_feed_that_returns_waits_for_its_next_slot(engine: Engine) -> None:
+    calls = Calls()
+    scheduler = _scheduler(engine, calls)
+    scheduler.tick(MONDAY)
+    scheduler.tick(MONDAY + HOUR)  # the 08:00 digest
+    Catalog(engine).untrack("h/o/a")
+    scheduler.tick(MONDAY + timedelta(days=3))
+    Catalog(engine).track("h/o/a", category="work", now=MONDAY)
+    assert "digest:work" not in scheduler.tick(MONDAY + timedelta(days=10))

@@ -16,6 +16,7 @@ import typer
 import uvicorn
 from sqlalchemy import Engine
 
+from dormouse.check.models import SourceStatus
 from dormouse.config import Settings, load_settings
 from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
@@ -552,7 +553,10 @@ def serve_command(
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     def run_check(now: datetime) -> bool:
-        return check_repos(settings=settings, engine=engine, now=now).ok
+        # Retry only when a whole source failed: one unreadable repo or package would
+        # otherwise make every slot run four checks.
+        result = check_repos(settings=settings, engine=engine, now=now)
+        return SourceStatus.FAILED not in result.check.sources.values()
 
     def run_digest(feed: str, now: datetime) -> None:
         publish_digest(settings=settings, engine=engine, feed=feed, now=now)

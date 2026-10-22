@@ -75,6 +75,11 @@ class Mount(BaseModel):
     host_path: Path
     container_path: Path
 
+    @field_validator("host_path")
+    @classmethod
+    def _expand_user(cls, value: Path) -> Path:
+        return value.expanduser()
+
 
 class _Block(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -130,6 +135,18 @@ class Server(_Block):
         default_factory=lambda: ["localhost", "127.0.0.1", "[::1]"], min_length=1
     )
     """Host header values accepted (any port); everything else is refused (DNS rebinding)."""
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _bare_hosts(cls, value: list[str]) -> list[str]:
+        for host in value:
+            bracketed = host.startswith("[") and host.endswith("]")
+            if not host or any(c in host for c in "/@ ") or (":" in host and not bracketed):
+                raise ValueError(
+                    f"allowed_hosts takes bare host names (any port is accepted): {host!r}; "
+                    "write IPv6 addresses in brackets, e.g. [::1]"
+                )
+        return value
 
     @field_validator("base_url")
     @classmethod
