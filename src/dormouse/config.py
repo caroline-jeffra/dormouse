@@ -32,6 +32,10 @@ DEFAULT_MAX_READ_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_BLOB_BYTES = 5 * 1024 * 1024
 
 
+def _default_scan_workers() -> int:
+    return min(8, os.cpu_count() or 4)
+
+
 @dataclass(frozen=True)
 class Limits:
     """Hard per-repo resource limits; exceeding one fails that repo's scan."""
@@ -58,6 +62,9 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default_factory=_default_data_dir)
     mounts: list[Mount] = []
     exclude_dirs: list[str] = list(DEFAULT_EXCLUDE_DIRS)
+    # Threads used for per-repo git and parsing work; 1 is sequential. Database writes stay
+    # on the calling thread either way.
+    scan_workers: int = Field(default_factory=_default_scan_workers, ge=1)
     # Hard per-repo limits: a repo that exceeds one fails its scan instead of being truncated.
     max_tree_paths: int = Field(default=DEFAULT_MAX_TREE_PATHS, gt=0)
     max_read_bytes: int = Field(default=DEFAULT_MAX_READ_BYTES, gt=0)

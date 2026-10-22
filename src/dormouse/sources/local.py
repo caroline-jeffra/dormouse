@@ -11,6 +11,7 @@ from dormouse.contract.identity import local_identity, normalise_remote
 from dormouse.contract.snapshot import Snapshot
 from dormouse.gitio import GitRepo, GitTooOldError
 from dormouse.ingest import IngestMeta, ingest
+from dormouse.parallel import Failed, map_isolated
 from dormouse.sources.base import DiscoveredRepo, Discovery, DiscoveryFailure
 
 
@@ -26,11 +27,13 @@ class LocalMountSource:
         hostname: str | None = None,
         *,
         limits: Limits = Limits(),  # noqa: B008  (frozen)
+        workers: int = 1,
     ) -> None:
         self._mounts = list(mounts)
         self._exclude = set(exclude_dirs)
         self._hostname = hostname or socket.gethostname()
         self._limits = limits
+        self._workers = workers
 
     def to_container(self, host_path: str) -> Path:
         if not self._mounts:
@@ -90,15 +93,22 @@ class LocalMountSource:
 
     def discover(self, host_path: str) -> Discovery:
         root = self.to_container(host_path)
+        paths = [(path, self.to_host(path)) for path in self._find_repos(root)]
+        outcomes = map_isolated(
+            lambda item: self._describe(item[0], item[1]), paths, workers=self._workers
+        )
         result = Discovery()
-        for path in self._find_repos(root):
-            shown = self.to_host(path)
-            try:
-                result.repos.append(self._describe(path, shown))
-            except GitTooOldError:
-                raise
-            except Exception as exc:  # scanned repos are untrusted; one must not stop the rest
-                result.failed.append(DiscoveryFailure(shown, f"{type(exc).__name__}: {exc}"))
+        for (_, shown), outcome in zip(paths, outcomes, strict=True):
+            if isinstance(outcome, Failed):
+                if isinstance(outcome.error, GitTooOldError):
+                    raise outcome.error
+                # scanned repos are untrusted; one must not stop the rest
+                error = outcome.error
+                result.failed.append(DiscoveryFailure(shown, f"{type(error).__name__}: {error}"))
+            else:
+                result.repos.append(outcome)
+        result.repos.sort(key=lambda r: r.host_path)
+        result.failed.sort(key=lambda f: f.host_path)
         return result
 
     def exists(self, host_path: str) -> bool:

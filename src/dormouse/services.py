@@ -11,6 +11,7 @@ from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import require_git_version
+from dormouse.parallel import Failed, map_isolated
 from dormouse.sources.base import RepoSource
 from dormouse.sources.local import LocalMountSource
 
@@ -21,7 +22,10 @@ def db_path(settings: Settings) -> Path:
 
 def _source(settings: Settings, source: RepoSource | None) -> RepoSource:
     return source or LocalMountSource(
-        settings.mounts, settings.exclude_dirs, limits=settings.limits
+        settings.mounts,
+        settings.exclude_dirs,
+        limits=settings.limits,
+        workers=settings.scan_workers,
     )
 
 
@@ -83,25 +87,35 @@ def scan_tracked(
     catalog = Catalog(engine)
     store = SnapshotStore(engine)
     report = ScanReport()
+    to_scan: list[tuple[RepoSummary, str]] = []
     for repo in catalog.list_repos(tracked=True):
         if repo.path is None:
             report.missing.append(repo.identity)
-            continue
-        if not src.exists(repo.path):
+        elif not src.exists(repo.path):
             catalog.mark_missing(repo.path)
             report.missing.append(repo.identity)
-            continue
+        else:
+            to_scan.append((repo, repo.path))
+
+    # Git and parsing run on worker threads; every database write below stays on this one.
+    outcomes = map_isolated(
+        lambda item: src.scan(item[1], identity=item[0].identity, now=now),
+        to_scan,
+        workers=settings.scan_workers,
+    )
+    for (repo, _), outcome in zip(to_scan, outcomes, strict=True):
         try:
-            snapshot = src.scan(repo.path, identity=repo.identity, now=now)
+            if isinstance(outcome, Failed):
+                raise outcome.error
             live = [loc for loc in repo.locations if not loc.missing]
             if len(live) > 1:
-                snapshot.warnings.append(
+                outcome.warnings.append(
                     SnapshotWarning(
                         code="duplicate-checkout",
                         message=f"{len(live) - 1} other checkout(s) of this repo exist",
                     )
                 )
-            result = store.save(snapshot, now=now)
+            result = store.save(outcome, now=now)
         except Exception as exc:
             report.failed.append((repo.identity, f"{type(exc).__name__}: {exc}"))
         else:

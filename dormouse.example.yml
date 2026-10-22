@@ -14,6 +14,9 @@ exclude_dirs:
   - vendor
   - .venv
 
+# Threads for per-repo git and parsing work (1 = sequential). Default: min(8, CPU count).
+# scan_workers: 4
+
 # Hard per-repo limits. A repo over a limit fails its scan (its previous snapshot is kept).
 # max_tree_paths: files in the default-branch tree; max_read_bytes: total manifest bytes read
 # per repo; max_blob_bytes: size of any single file read.

@@ -92,3 +92,19 @@ def test_limits_must_be_positive(tmp_path: Path) -> None:
     cfg.write_text("max_tree_paths: 0\n")
     with pytest.raises(ValidationError):
         load_settings(cfg)
+
+
+def test_scan_workers_default_is_bounded_and_overridable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("os.cpu_count", lambda: 64)
+    assert load_settings(None).scan_workers == 8
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    assert load_settings(None).scan_workers == 2
+    monkeypatch.setattr("os.cpu_count", lambda: None)
+    assert load_settings(None).scan_workers == 4
+    monkeypatch.setenv("DORMOUSE_SCAN_WORKERS", "1")
+    assert load_settings(None).scan_workers == 1
+    monkeypatch.setenv("DORMOUSE_SCAN_WORKERS", "0")
+    with pytest.raises(ValidationError):
+        load_settings(None)

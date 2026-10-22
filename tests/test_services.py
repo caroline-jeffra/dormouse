@@ -1,4 +1,6 @@
 import shutil
+import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,6 +14,7 @@ from dormouse.db.engine import open_engine
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import GitError, GitRepo
 from dormouse.services import discover, scan_tracked
+from dormouse.sources.local import LocalMountSource
 from tests.conftest import commit_files, fake_origin, git
 
 MakeRepo = Callable[..., Path]
@@ -245,3 +248,108 @@ def test_oversize_single_file_stays_a_warning_and_the_snapshot_is_saved(
     snap = SnapshotStore(engine).latest(identity)
     assert snap is not None
     assert [w.code for w in snap.warnings] == ["unreadable-file"]
+
+
+def _many_repos(tmp_path: Path, init_repo: MakeRepo) -> Path:
+    root = tmp_path / "code"
+    for i in range(6):
+        _add_repo(
+            root,
+            init_repo,
+            f"r{i}",
+            {"composer.json": f'{{"require": {{"acme/p{i}": "^1.0"}}}}', "README.md": str(i)},
+        )
+    nested = root / "group"
+    nested.mkdir()
+    _add_repo(nested, init_repo, "deep", {"composer.json": COMPOSER})
+    empty = init_repo("empty")  # no commits: discovery works, scanning fails
+    git(empty, "remote", "add", "origin", "git@gitlab.example.com:example-org/empty.git")
+    empty.rename(root / "empty")
+    return root
+
+
+def _run_everything(root: Path, data: Path, workers: int) -> tuple[object, ...]:
+    engine = open_engine(data / "dormouse.db")
+    settings = Settings(data_dir=data, scan_workers=workers)
+    found = discover(str(root), settings=settings, engine=engine, now=T0)
+    catalog = Catalog(engine)
+    for repo in catalog.list_repos():
+        catalog.track(repo.identity, category="c", now=T0)
+    report = scan_tracked(settings=settings, engine=engine, now=T0)
+    store = SnapshotStore(engine)
+    snaps = {r.identity: store.latest(r.identity) for r in catalog.list_repos()}
+    return (
+        found,
+        report,
+        {i: s.model_dump() if s else None for i, s in snaps.items()},
+        catalog.list_repos(),
+    )
+
+
+def test_results_are_identical_for_one_and_four_workers(
+    tmp_path: Path, init_repo: MakeRepo
+) -> None:
+    root = _many_repos(tmp_path, init_repo)
+    sequential = _run_everything(root, tmp_path / "seq", workers=1)
+    parallel = _run_everything(root, tmp_path / "par", workers=4)
+    assert sequential == parallel
+    found, report = sequential[0], sequential[1]
+    assert len(found.repos) == 8  # type: ignore[attr-defined]
+    assert (report.scanned, [i for i, _ in report.failed]) == (  # type: ignore[attr-defined]
+        7,
+        ["gitlab.example.com/example-org/empty"],
+    )
+
+
+def test_a_failing_repo_does_not_affect_the_others_in_parallel(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine
+) -> None:
+    root = _many_repos(tmp_path, init_repo)
+    settings = Settings(data_dir=tmp_path / "data", scan_workers=4)
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    for repo in Catalog(engine).list_repos():
+        Catalog(engine).track(repo.identity, category="c", now=T0)
+    report = scan_tracked(settings=settings, engine=engine, now=T0)
+    assert report.scanned == 7
+    assert "EmptyRepoError" in report.failed[0][1]
+
+
+def test_the_database_is_only_touched_from_the_calling_thread(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = threading.get_ident()
+    db_threads: list[int] = []
+    for cls, name in (
+        (Catalog, "record_discovery"),
+        (Catalog, "mark_missing"),
+        (Catalog, "list_repos"),
+        (SnapshotStore, "save"),
+    ):
+        original = getattr(cls, name)
+
+        def spy(*args: object, _original: Callable[..., object] = original, **kw: object) -> object:
+            db_threads.append(threading.get_ident())
+            return _original(*args, **kw)
+
+        monkeypatch.setattr(cls, name, spy)
+    scan_threads: set[int] = set()
+    real_scan = LocalMountSource.scan
+
+    def tracking_scan(self: LocalMountSource, *args: object, **kw: object) -> object:
+        scan_threads.add(threading.get_ident())
+        time.sleep(0.05)  # keep workers overlapping so the pool really fans out
+        return real_scan(self, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(LocalMountSource, "scan", tracking_scan)
+
+    root = _many_repos(tmp_path, init_repo)
+    settings = Settings(data_dir=tmp_path / "data", scan_workers=4)
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    for repo in Catalog(engine).list_repos():
+        Catalog(engine).track(repo.identity, category="c", now=T0)
+    scan_tracked(settings=settings, engine=engine, now=T0)
+
+    assert db_threads
+    assert set(db_threads) == {main}
+    assert main not in scan_threads
+    assert len(scan_threads) > 1
