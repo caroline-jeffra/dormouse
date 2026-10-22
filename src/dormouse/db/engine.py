@@ -8,6 +8,8 @@ from typing import Any
 
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, create_engine, event
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
@@ -100,4 +102,24 @@ def open_engine(db_path: Path) -> Engine:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     engine = make_engine(db_path)
     migrate(engine)
+    return engine
+
+
+class NotMigratedError(RuntimeError):
+    """The database is missing or behind the code; open it normally once to migrate."""
+
+
+def open_readonly(db_path: Path) -> Engine:
+    """Open an existing, fully migrated database without writing to it (dry runs)."""
+    if not db_path.is_file():
+        raise NotMigratedError(f"no database at {db_path}")
+    engine = create_engine(f"sqlite:///file:{db_path}?mode=ro&uri=true", poolclass=NullPool)
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    head = ScriptDirectory.from_config(config).get_current_head()
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    if current != head:
+        engine.dispose()
+        raise NotMigratedError(f"database is at {current}, the code needs {head}")
     return engine

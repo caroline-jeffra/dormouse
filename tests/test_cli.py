@@ -499,3 +499,37 @@ def test_an_upgraded_m2_database_publishes_every_finding_exactly_once(
         all_ids = set(session.scalars(select(FindingRow.id)))
     assert set(carried) == all_ids
     assert set(carried.values()) == {1}
+
+
+def _db_bytes(data: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted(data.glob("dormouse.db*"))}
+
+
+def test_digest_dry_run_prints_and_changes_nothing_then_publishes(
+    npm_root: Path, tmp_path: Path
+) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    with respx.mock as router:
+        _mock_world(router)
+        _osv(router, ADVISORY)
+        runner.invoke(app, ["check"])
+    data = tmp_path / "data"
+    before = _db_bytes(data)
+    preview = runner.invoke(app, ["digest", "--dry-run", "--category", "c"])
+    assert preview.exit_code == 0, preview.output
+    assert preview.stdout.startswith("c: nothing new\n")
+    assert "Last checked:" in preview.stdout
+    assert _db_bytes(data) == before
+    published = runner.invoke(app, ["digest"])
+    assert published.exit_code == 0, published.output
+    assert published.stdout == "published 0 digests\n"  # nothing new, publish_empty off
+    unknown = runner.invoke(app, ["digest", "--category", "nope"])
+    assert unknown.exit_code == 1
+    assert "no category 'nope'" in unknown.stderr
+
+
+def test_digest_dry_run_needs_a_migrated_database(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["digest", "--dry-run"])
+    assert result.exit_code == 1
+    assert "no database" in result.stderr

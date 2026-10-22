@@ -17,7 +17,7 @@ from sqlalchemy import Engine
 from dormouse.config import Settings, load_settings
 from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
-from dormouse.db.engine import open_engine
+from dormouse.db.engine import NotMigratedError, open_engine, open_readonly
 from dormouse.db.findings import (
     FindingStore,
     FindingView,
@@ -25,12 +25,21 @@ from dormouse.db.findings import (
     SuppressionKind,
 )
 from dormouse.db.findings import NotFoundError as FindingNotFoundError
+from dormouse.db.slugs import UNCATEGORIZED
 from dormouse.gitio import GitTooOldError
 from dormouse.lock import LockHeldError
 from dormouse.render import describe
 from dormouse.report import Reporter
-from dormouse.services import CheckResult, InventoryEntry, db_path, inventory, scan_tracked
+from dormouse.services import (
+    CheckResult,
+    InventoryEntry,
+    db_path,
+    inventory,
+    preview_digests,
+    scan_tracked,
+)
 from dormouse.services import check as check_repos
+from dormouse.services import digest as publish_digest
 from dormouse.services import discover as discover_repos
 
 TRUST_WARNING = (
@@ -471,3 +480,45 @@ def report_command(
     rt = runtime(ctx)
     identity = _resolve_ref(Catalog(rt.engine), repo) if repo else None
     typer.echo(Reporter(rt.engine, rt.settings).report(identity, now=datetime.now(UTC)), nl=False)
+
+
+def _feed_slug(catalog: Catalog, category: str) -> str:
+    for known in catalog.list_categories():
+        if category in {known.name, known.slug}:
+            return known.slug
+    if category == UNCATEGORIZED:
+        return category
+    typer.echo(f"error: no category {category!r}", err=True)
+    raise typer.Exit(1)
+
+
+@app.command("digest")
+def digest_command(
+    ctx: typer.Context,
+    *,
+    category: Annotated[
+        str | None, typer.Option("--category", help="One category (name or feed slug).")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the digests instead; change nothing.")
+    ] = False,
+) -> None:
+    """Build and publish each category's digest of what changed since its last one, now."""
+    rt = runtime(ctx)
+    now = datetime.now(UTC)
+    if dry_run:
+        try:
+            engine = open_readonly(db_path(rt.settings))
+        except NotMigratedError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        feed = _feed_slug(Catalog(engine), category) if category else None
+        previews = preview_digests(settings=rt.settings, engine=engine, feed=feed, now=now)
+        engine.dispose()
+        typer.echo("\n".join(p.text for p in previews) if previews else "(no feeds)")
+        return
+    feed = _feed_slug(Catalog(rt.engine), category) if category else None
+    with _lock_guard():
+        published = publish_digest(settings=rt.settings, engine=rt.engine, feed=feed, now=now)
+    count = published.get("digest", 0)
+    typer.echo(f"published {count} digest{'' if count == 1 else 's'}")
