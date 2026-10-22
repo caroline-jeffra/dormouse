@@ -234,7 +234,9 @@ class HttpClient:
             if hit is not None:
                 return hit
         response = self._with_retries(method, url, sent, body)
-        if cache and response.status in _CACHEABLE_STATUSES:
+        # Every source Dormouse reads is a JSON API: a 200 that is not JSON (a captive portal,
+        # a proxy error page) is passed on but never cached, so it cannot stick for a TTL.
+        if cache and response.status in _CACHEABLE_STATUSES and _cacheable_body(response):
             self._cache.store(key, self._clock(), response)
         return response
 
@@ -348,6 +350,16 @@ class HttpClient:
                 b"".join(chunks),
                 from_cache=False,
             )
+
+
+def _cacheable_body(response: HttpResponse) -> bool:
+    if response.status != 200:
+        return True
+    try:
+        jsonlib.loads(response.content)
+    except ValueError:
+        return False
+    return True
 
 
 def _decode(response: HttpResponse, url: str) -> Any:

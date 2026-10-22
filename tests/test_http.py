@@ -621,3 +621,17 @@ def test_303_switches_post_to_get(client: HttpClient, mock: respx.MockRouter) ->
     result = mock.get("https://registry.example.com/result").respond(200, json={"done": 1})
     assert client.post_json(URL, {"q": 1}) == {"done": 1}
     assert result.calls.last.request.content == b""
+
+
+def test_a_200_that_is_not_json_is_never_cached(
+    client: HttpClient, mock: respx.MockRouter, tmp_path: Path
+) -> None:
+    portal = "<html>Sign in to the hotel wifi</html>"
+    route = mock.get(URL).mock(
+        side_effect=[httpx.Response(200, text=portal), httpx.Response(200, json={"a": 1})]
+    )
+    with pytest.raises(HttpError):
+        client.get_json(URL)
+    assert entries(tmp_path) == []
+    assert client.get_json(URL) == {"a": 1}
+    assert route.call_count == 2
