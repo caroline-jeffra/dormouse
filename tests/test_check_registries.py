@@ -55,7 +55,8 @@ def test_packagist_versions_latest_and_repository(http_client: HttpClient) -> No
         TargetStatus.OK,
         "3.1.0",
     )
-    assert [v.version for v in state.versions] == ["v2.9.9", "3.0.0", "3.1.0-RC1", "3.1.0"]
+    # A leading "v" is dropped, as the lockfile parser does, so versions compare with usages.
+    assert [v.version for v in state.versions] == ["2.9.9", "3.0.0", "3.1.0-RC1", "3.1.0"]
     by_version = {v.version: v for v in state.versions}
     assert by_version["3.1.0-RC1"].stable is False
     assert by_version["3.0.0"].released_at is None

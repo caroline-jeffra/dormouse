@@ -129,3 +129,15 @@ def test_an_advisory_published_under_several_ids_counts_once() -> None:
     assert advisories["GHSA-1"]["aliases"] == ["PYSEC-1"]
     assert advisories["GHSA-1"]["severity"] == "critical"
     assert finding.material == {"GHSA-1", "GHSA-other", "severity:critical"}
+
+
+def test_packagist_fixes_match_registry_versions_published_with_a_v_prefix() -> None:
+    state = FakeState()
+    state.add_package("Packagist", "symfony/http-kernel", "6.4.1", "6.4.2")
+    state.add_answer("Packagist", "symfony/http-kernel", "6.4.1", "GHSA-s")
+    state.add_advisory(
+        "GHSA-s", Severity.HIGH, package=("Packagist", "symfony/http-kernel"), fixed="6.4.2"
+    )
+    usage = package("symfony/http-kernel", "6.4.1", ecosystem="Packagist")
+    [finding] = vuln_findings(context([usage], state)).produced
+    assert finding.details["fix"] == {"6.4.1": "6.4.2"}
