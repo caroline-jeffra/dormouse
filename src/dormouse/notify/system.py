@@ -65,12 +65,14 @@ class Condition:
     details: dict[str, Any] = field(default_factory=dict, compare=False, hash=False)
 
 
-def succeeded(run: CheckRun) -> bool:
-    return (
-        run.finished_at is not None
-        and run.error is None
-        and all(s != SourceStatus.FAILED for s in run.sources.values())
-    )
+def completed(run: CheckRun) -> bool:
+    """Whether the run finished, i.e. Dormouse was up and checking.
+
+    Lookup or source failures do not count against it: they show Dormouse was running, and
+    are reported separately (``SOURCE_FAILING``). Only completed runs feed the downtime
+    notice and the digests' "Last checked" footer.
+    """
+    return run.finished_at is not None
 
 
 def conditions(
@@ -136,8 +138,8 @@ def _source_conditions(runs: Sequence[CheckRun]) -> set[Condition]:
 
 
 def _downtime(runs: Sequence[CheckRun], threshold: timedelta) -> set[Condition]:
-    """The gap before the latest success, if the one before that was too long ago."""
-    good = [(r.started_at, r.finished_at) for r in runs if succeeded(r) and r.finished_at]
+    """The gap before the latest completed run, if the one before that was too long ago."""
+    good = [(r.started_at, r.finished_at) for r in runs if completed(r) and r.finished_at]
     if len(good) < 2:
         return set()
     (started, finished), (_, previous) = good[0], good[1]

@@ -106,10 +106,24 @@ def test_downtime_is_the_gap_before_the_latest_success() -> None:
     }
     short_gap = [_run(NOW, osv=OK), _run(NOW - 12 * HOUR, osv=OK)]
     assert conditions([], [], [], short_gap, downtime=DOWN) == set()
-    failed_between = [_run(NOW, osv=OK), _run(NOW - 12 * HOUR, osv=FAILED), recent[1]]
-    assert {c.kind for c in conditions([], [], [], failed_between, downtime=DOWN)} == {
+    unfinished = CheckRun(started_at=NOW - 12 * HOUR, sources={"osv": FAILED})
+    unfinished_between = [_run(NOW, osv=OK), unfinished, recent[1]]
+    assert {c.kind for c in conditions([], [], [], unfinished_between, downtime=DOWN)} == {
         NoticeKind.DOWNTIME
     }
+
+
+def test_runs_with_failed_lookups_still_count_as_dormouse_running() -> None:
+    def failing(at: datetime) -> CheckRun:
+        run = _run(at, osv=FAILED, images=SourceStatus.PARTIAL)
+        return run.model_copy(update={"error": "1 lookups failed"})
+
+    healthy = _run(NOW - 6 * 12 * HOUR, osv=OK, images=OK)  # newest first throughout
+    failing_for_days = [*(failing(NOW - i * 12 * HOUR) for i in range(6)), healthy]
+    found = conditions([], [], [], failing_for_days, downtime=DOWN)
+    assert NoticeKind.DOWNTIME not in {c.kind for c in found}
+    fixed = [_run(NOW + 12 * HOUR, osv=OK, images=OK), *failing_for_days]
+    assert NoticeKind.DOWNTIME not in {c.kind for c in conditions([], [], [], fixed, downtime=DOWN)}
 
 
 @pytest.fixture

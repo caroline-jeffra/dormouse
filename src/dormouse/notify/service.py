@@ -30,7 +30,7 @@ from dormouse.notify.channels import Channel, Publisher, channels_from
 from dormouse.notify.kinds import DigestKind
 from dormouse.notify.model import DigestDraft
 from dormouse.notify.render import Rendered, render
-from dormouse.notify.system import NoticeStore, build_system, conditions, succeeded
+from dormouse.notify.system import NoticeStore, build_system, completed, conditions
 from dormouse.report import Reporter
 
 
@@ -124,7 +124,7 @@ class Notifier:
         repos = Catalog(self._engine).list_repos(tracked=True)
         findings = FindingStore(self._engine).findings(include_resolved=True, now=now)
         snapshots = SnapshotStore(self._engine)
-        runs = [r for r in StateStore(self._engine).runs(limit=50) if succeeded(r)]
+        runs = [r for r in StateStore(self._engine).runs(limit=50) if completed(r)]
         last_checked = runs[0].finished_at if runs else None
         by_id = {f.id: f for f in findings}
         states = []
