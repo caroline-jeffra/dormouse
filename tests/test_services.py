@@ -167,3 +167,81 @@ def test_an_unreadable_repo_is_reported_and_its_known_location_not_marked_missin
     assert result.failed == [(str(flaky), "GitError: git config timed out")]
     repos = {r.name: r for r in Catalog(engine).list_repos()}
     assert repos["flaky"].missing is False
+
+
+@pytest.fixture
+def tracked_repo(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> tuple[Path, str]:
+    root = tmp_path / "code"
+    repo = _add_repo(root, init_repo, "a", {"composer.json": COMPOSER})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    identity = "gitlab.example.com/example-org/a"
+    Catalog(engine).track(identity, category="c", now=T0)
+    assert scan_tracked(settings=settings, engine=engine, now=T0).failed == []
+    return repo, identity
+
+
+def test_a_missing_blob_fails_the_scan_and_keeps_the_previous_snapshot(
+    tracked_repo: tuple[Path, str], engine: Engine, settings: Settings
+) -> None:
+    repo, identity = tracked_repo
+    store = SnapshotStore(engine)
+    before = store.latest(identity)
+    assert before is not None
+    commit_files(repo, {"composer.json": '{"require": {"acme/other": "^2.0"}}'})
+    fake_origin_ref = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", fake_origin_ref)
+    blob = git(repo, "rev-parse", "HEAD:composer.json")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+
+    report = scan_tracked(settings=settings, engine=engine, now=T0 + timedelta(days=1))
+
+    assert (report.scanned, report.changed) == (0, 0)
+    assert [i for i, _ in report.failed] == [identity]
+    assert "composer.json" in report.failed[0][1]
+    assert store.latest(identity) == before
+    assert len(store.history(identity)) == 1
+
+
+@pytest.mark.parametrize(
+    ("limits", "error"),
+    [
+        ({"max_tree_paths": 1}, "TreeTooLargeError"),
+        ({"max_read_bytes": 5}, "ReadBudgetExceededError"),
+    ],
+)
+def test_a_limit_error_fails_the_scan_and_keeps_the_previous_snapshot(
+    tracked_repo: tuple[Path, str],
+    engine: Engine,
+    settings: Settings,
+    limits: dict[str, int],
+    error: str,
+) -> None:
+    repo, identity = tracked_repo
+    store = SnapshotStore(engine)
+    before = store.latest(identity)
+    commit_files(repo, {"extra.txt": "x"})
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    tight = settings.model_copy(update=limits)
+
+    report = scan_tracked(settings=tight, engine=engine, now=T0 + timedelta(days=1))
+
+    assert [i for i, _ in report.failed] == [identity]
+    assert error in report.failed[0][1]
+    assert store.latest(identity) == before
+    assert len(store.history(identity)) == 1
+
+
+def test_oversize_single_file_stays_a_warning_and_the_snapshot_is_saved(
+    tracked_repo: tuple[Path, str], engine: Engine, settings: Settings
+) -> None:
+    repo, identity = tracked_repo
+    commit_files(repo, {"composer.json": COMPOSER + " " * 100})
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    small = settings.model_copy(update={"max_blob_bytes": 50})
+    report = scan_tracked(settings=small, engine=engine, now=T0 + timedelta(days=1))
+    assert (report.scanned, report.failed) == (1, [])
+    snap = SnapshotStore(engine).latest(identity)
+    assert snap is not None
+    assert [w.code for w in snap.warnings] == ["unreadable-file"]

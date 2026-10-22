@@ -21,7 +21,7 @@ from typing import IO
 from dormouse.config import DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_TREE_PATHS
 from dormouse.contract.identity import redact_url
 from dormouse.contract.snapshot import RefRung, SnapshotWarning
-from dormouse.tree import TreeTooLargeError
+from dormouse.tree import FileTooLargeError, TreeTooLargeError
 
 DEFAULT_BRANCHES = ("main", "master", "develop")
 # ``ls-tree`` output is capped by bytes as well as by path count, so long paths cannot defeat
@@ -72,7 +72,7 @@ class EmptyRepoError(GitError):
     """The repo has no commits."""
 
 
-class BlobTooLargeError(GitError):
+class BlobTooLargeError(GitError, FileTooLargeError):
     """A file exceeds the read cap."""
 
 

@@ -9,7 +9,11 @@ class Tree(Protocol):
         ...
 
     def read(self, path: str) -> bytes:
-        """The bytes of one file. Raises if the path is absent or unreadable."""
+        """The bytes of one file.
+
+        Raises ``FileTooLargeError`` for a file over the per-file cap (skipped with a warning);
+        any other exception means a listed file could not be read, which fails the scan.
+        """
         ...
 
 
@@ -23,3 +27,11 @@ class TreeTooLargeError(ResourceLimitError):
 
 class ReadBudgetExceededError(ResourceLimitError):
     """The files read from one repo exceeded the total byte budget."""
+
+
+class FileTooLargeError(Exception):
+    """One file exceeds the per-file read cap; it is skipped with a warning, not fatal."""
+
+
+class IncompleteScanError(Exception):
+    """A file listed in the tree could not be read, so a snapshot would be incomplete."""

@@ -245,3 +245,19 @@ def test_credentials_never_reach_the_inventory(tmp_path: Path, init_repo: MakeRe
     for text in (out, listing):
         assert "FAKE-LOCK-TOKEN" not in text
         assert "FAKE-REMOTE-TOKEN" not in text
+
+
+def test_scan_exits_1_and_reports_a_repo_whose_object_is_missing(code_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(code_root)])
+    runner.invoke(
+        app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "c"]
+    )
+    repo = code_root / "alpha"
+    commit_files(repo, {"composer.json": '{"require": {"acme/widgets": "^1.0"}}'})
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    blob = git(repo, "rev-parse", "HEAD:composer.json")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 1
+    assert "1 failed" in result.stdout
+    assert "failed: gitlab.example.com/example-org/alpha" in result.output

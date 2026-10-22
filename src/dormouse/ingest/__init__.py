@@ -18,7 +18,7 @@ from dormouse.contract.snapshot import (
 )
 from dormouse.ingest.parsers import PARSERS
 from dormouse.ingest.parsers.base import Parser, ParseResult, matches_any
-from dormouse.tree import ReadBudgetExceededError, Tree
+from dormouse.tree import FileTooLargeError, IncompleteScanError, ReadBudgetExceededError, Tree
 
 
 @dataclass
@@ -52,7 +52,11 @@ def ingest(
     *,
     max_read_bytes: int = DEFAULT_MAX_READ_BYTES,
 ) -> Snapshot:
-    """Parse ``tree`` into a snapshot; raises ``ReadBudgetExceededError`` past the byte budget."""
+    """Parse ``tree`` into a snapshot.
+
+    Raises ``ReadBudgetExceededError`` past the byte budget and ``IncompleteScanError`` when a
+    listed file cannot be read; only a too-large file or a parser problem is a warning.
+    """
     active = PARSERS if parsers is None else parsers
     warnings = list(meta.warnings)
 
@@ -67,11 +71,15 @@ def ingest(
     for path in wanted:
         try:
             data = tree.read(path)
-        except Exception as exc:
+        except FileTooLargeError as exc:
             warnings.append(
                 SnapshotWarning(code="unreadable-file", path=path, message=type(exc).__name__)
             )
             continue
+        except Exception as exc:
+            # A listed file that cannot be read (missing object, partial clone) would make the
+            # snapshot silently incomplete and replace a good one; fail the repo's scan instead.
+            raise IncompleteScanError(f"cannot read {path}: {type(exc).__name__}: {exc}") from exc
         total += len(data)
         if total > max_read_bytes:
             raise ReadBudgetExceededError(

@@ -14,7 +14,7 @@ from dormouse.contract.snapshot import (
 )
 from dormouse.ingest import IngestMeta, ingest
 from dormouse.ingest.parsers.base import ParseResult
-from dormouse.tree import ReadBudgetExceededError
+from dormouse.tree import FileTooLargeError, IncompleteScanError, ReadBudgetExceededError
 from tests.helpers import MemoryTree, assert_parser_contract
 
 NOW = datetime(2024, 3, 1, tzinfo=UTC)
@@ -112,16 +112,27 @@ def test_a_crashing_parser_becomes_a_warning_and_others_still_run() -> None:
     assert "CrashingParser" in snap.warnings[0].message
 
 
-def test_unreadable_files_are_warned_about_not_fatal() -> None:
+def test_an_unreadable_listed_file_fails_the_ingest_instead_of_going_missing() -> None:
     class Failing(MemoryTree):
         def read(self, path: str) -> bytes:
             if path == "stub.txt":
                 raise OSError("nope")
             return super().read(path)
 
-    snap = ingest(Failing({"stub.txt": "a", "boom.txt": "b"}), _meta(), parsers=[StubParser()])
-    assert [w.code for w in snap.warnings] == ["unreadable-file"]
-    assert snap.warnings[0].path == "stub.txt"
+    with pytest.raises(IncompleteScanError, match=r"stub\.txt.*OSError"):
+        ingest(Failing({"stub.txt": "a", "boom.txt": "b"}), _meta(), parsers=[StubParser()])
+
+
+def test_a_file_over_the_size_cap_is_a_warning_not_a_failure() -> None:
+    class Big(MemoryTree):
+        def read(self, path: str) -> bytes:
+            if path == "big/stub.txt":
+                raise FileTooLargeError(path)
+            return super().read(path)
+
+    snap = ingest(Big({"stub.txt": "a", "big/stub.txt": "b"}), _meta(), parsers=[StubParser()])
+    assert [u.name for u in snap.usages] == ["a"]
+    assert [(w.code, w.path) for w in snap.warnings] == [("unreadable-file", "big/stub.txt")]
 
 
 def test_duplicate_usage_keys_from_parsers_are_dropped_with_a_warning() -> None:
