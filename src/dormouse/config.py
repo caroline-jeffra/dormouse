@@ -18,6 +18,8 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+from dormouse.policy import Policy
+
 DEFAULT_EXCLUDE_DIRS = [
     "node_modules",
     "vendor",
@@ -91,6 +93,8 @@ class Settings(BaseSettings):
     check_cache_ttl: timedelta = Field(default=DEFAULT_CHECK_CACHE_TTL, gt=timedelta(0))
     check_timeout: float = Field(default=DEFAULT_CHECK_TIMEOUT, gt=0)
     check_user_agent: str = Field(default_factory=_default_user_agent, min_length=1)
+    # What gets reported: activity mode, CVE thresholds, bump reporting, ignore rules.
+    policy: Policy = Policy()
 
     @property
     def limits(self) -> Limits:

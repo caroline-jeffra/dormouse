@@ -352,3 +352,38 @@ def test_check_no_scan_uses_stored_snapshots_and_fails_on_lookup_errors(npm_root
     assert "scanned" not in result.stdout
     assert "osv failed" in result.stdout
     assert "failed: OSV npm left-pad 1.0.0" in result.stderr
+
+
+ADVISORY = {
+    "id": "GHSA-lp",
+    "modified": "2026-01-01T00:00:00Z",
+    "database_specific": {"severity": "HIGH"},
+    "affected": [
+        {
+            "package": {"ecosystem": "npm", "name": "left-pad"},
+            "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.3.0"}]}],
+        }
+    ],
+}
+
+
+def test_check_end_to_end_produces_findings_and_a_rerun_changes_nothing(npm_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    with respx.mock as router:
+        _mock_world(router)
+        router.post("https://api.osv.dev/v1/querybatch").respond(
+            json={"results": [{"vulns": [{"id": "GHSA-lp", "modified": ADVISORY["modified"]}]}]}
+        )
+        router.get("https://api.osv.dev/v1/vulns/GHSA-lp").respond(json=ADVISORY)
+        first = runner.invoke(app, ["check"])
+        second = runner.invoke(app, ["check"])
+    assert first.exit_code == 0, first.output
+    assert "findings in 1 repos: 2 new, 0 changed, 0 reopened, 0 resolved" in first.stdout
+    assert "findings in 1 repos: 0 new, 0 changed, 0 reopened, 0 resolved" in second.stdout
+    listed = runner.invoke(app, ["findings"]).stdout  # the vuln, plus a lockfile refresh
+    assert "left-pad 1.0.0 -> 1.3.0: 1 advisory (1 high)" in listed
+    report = runner.invoke(app, ["report", "--repo", "gitlab.example.com/example-org/app"])
+    assert report.exit_code == 0
+    assert "Security:" in report.stdout
+    assert "Coverage: checked 1" in report.stdout

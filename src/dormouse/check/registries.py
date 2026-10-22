@@ -182,7 +182,8 @@ def _packagist(client: HttpClient, name: str) -> _Found | None:
     repository_url = None
     abandoned = False
     for entry in entries:
-        version = str(entry.get("version", ""))
+        # Same form as lockfile usages (the parser strips a leading "v"), so the two compare.
+        version = str(entry.get("version", "")).removeprefix("v")
         released = entry.get("time")
         versions.append(
             VersionInfo(
