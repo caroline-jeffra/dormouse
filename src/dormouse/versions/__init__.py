@@ -41,6 +41,8 @@ def parse_range(ecosystem: str, text: str) -> Range | None:
         return semver.parse_range(text)
     if ecosystem == ECOSYSTEM_PACKAGIST:
         return composer.parse_range(text)
+    if ecosystem == ECOSYSTEM_PYPI:
+        return pep440.parse_range(text)
     return None
 
 
