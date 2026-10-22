@@ -195,7 +195,7 @@ def categories_list(ctx: typer.Context) -> None:
     if not categories:
         typer.echo("(no categories)")
     for category in categories:
-        typer.echo(f"{category.name}\t{category.repo_count}")
+        typer.echo(f"{category.name}\t{category.repo_count}\tfeed: {category.slug}")
 
 
 @app.command("scan")

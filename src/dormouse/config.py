@@ -142,6 +142,7 @@ class FeedChannel(_Block):
 
     type: Literal["feed"]
     categories: list[str] | None = None
+    """Feed slugs to carry (a category's slug, ``system``, ``uncategorized``); None is all."""
     kinds: list[DigestKind] | None = None
     min_severity: Severity | None = None
 

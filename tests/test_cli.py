@@ -71,7 +71,7 @@ def test_categories_list_shows_counts(code_root: Path) -> None:
         app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "a"]
     )
     runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/beta", "--category", "a"])
-    assert runner.invoke(app, ["categories", "list"]).stdout.strip() == "a\t2"
+    assert runner.invoke(app, ["categories", "list"]).stdout.strip() == "a\t2\tfeed: a"
 
 
 def test_tracking_an_unknown_repo_fails_cleanly() -> None:

@@ -71,6 +71,6 @@ server:
 # Where digests go. The Atom feed is the only channel in v1; filters are optional.
 channels:
   - type: feed
-    # categories: [work]
+    # categories: [work, system]   # feed slugs (`dormouse categories list` shows them)
     # kinds: [baseline, digest, alert, system]
     # min_severity: high
