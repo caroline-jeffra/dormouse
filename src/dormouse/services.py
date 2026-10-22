@@ -1,5 +1,6 @@
 """Use cases shared by the CLI and, from M3, the HTTP API."""
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import require_git_version
 from dormouse.http import HttpClient
 from dormouse.parallel import Failed, iter_isolated
-from dormouse.sources.base import RepoSource
+from dormouse.sources.base import Discovery, RepoSource
 from dormouse.sources.local import LocalMountSource
 
 
@@ -50,8 +51,18 @@ def discover(
 ) -> DiscoverResult:
     """Find repos under ``host_path`` and record them in the catalog."""
     require_git_version()
-    now = now or datetime.now(UTC)
     discovery = _source(settings, source).discover(host_path)
+    return _record(host_path, discovery, engine=engine, now=now or datetime.now(UTC))
+
+
+def _record(
+    host_path: str,
+    discovery: Discovery,
+    *,
+    engine: Engine,
+    now: datetime,
+    also_present: Collection[str] = (),
+) -> DiscoverResult:
     found = discovery.repos
     catalog = Catalog(engine)
     warnings = catalog.record_discovery(
@@ -59,6 +70,7 @@ def discover(
         [FoundRepo(f.identity, f.name, f.remote_url, f.host_path, f.last_fetch_at) for f in found],
         now=now,
         unreadable=[f.host_path for f in discovery.failed],
+        also_present=also_present,
     )
     identities = {f.identity for f in found}
     counts = {i: sum(1 for f in found if f.identity == i) for i in identities}
@@ -68,6 +80,17 @@ def discover(
         failed=[(f.host_path, f.error) for f in discovery.failed],
         warnings=warnings,
     )
+
+
+def rediscover(*, settings: Settings, engine: Engine, now: datetime) -> list[DiscoverResult]:
+    """Walk every stored scan directory, then record them all knowing what each one holds."""
+    require_git_version()
+    source = _source(settings, None)
+    walks = [(d.host_path, source.discover(d.host_path)) for d in Catalog(engine).list_scan_dirs()]
+    present = {f.identity for _, walk in walks for f in walk.repos}
+    return [
+        _record(path, walk, engine=engine, now=now, also_present=present) for path, walk in walks
+    ]
 
 
 @dataclass
@@ -189,8 +212,7 @@ def check(
     discover_failed: list[tuple[str, str]] = []
     scan_report = None
     if scan:
-        for scan_dir in catalog.list_scan_dirs():
-            found = discover(scan_dir.host_path, settings=settings, engine=engine, now=now)
+        for found in rediscover(settings=settings, engine=engine, now=now):
             discover_failed.extend(found.failed)
         scan_report = scan_tracked(settings=settings, engine=engine, now=now)
     snapshots = SnapshotStore(engine)
