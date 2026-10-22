@@ -6,8 +6,8 @@ understand and never raises.
 
 from typing import Literal
 
-from dormouse.contract.snapshot import ECOSYSTEM_NPM, ECOSYSTEM_PYPI
-from dormouse.versions import pep440, semver
+from dormouse.contract.snapshot import ECOSYSTEM_NPM, ECOSYSTEM_PACKAGIST, ECOSYSTEM_PYPI
+from dormouse.versions import composer, pep440, semver
 from dormouse.versions.base import Version
 
 __all__ = ["BumpLevel", "Version", "bump_level", "is_stable", "parse_version"]
@@ -19,6 +19,8 @@ def parse_version(ecosystem: str, text: str) -> Version | None:
     """Parse ``text`` as an ``ecosystem`` version; ``None`` if invalid or ecosystem unknown."""
     if ecosystem == ECOSYSTEM_NPM:
         return semver.parse(text)
+    if ecosystem == ECOSYSTEM_PACKAGIST:
+        return composer.parse(text)
     if ecosystem == ECOSYSTEM_PYPI:
         return pep440.parse(text)
     return None
