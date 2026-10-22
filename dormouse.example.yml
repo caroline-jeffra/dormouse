@@ -33,3 +33,19 @@ max_blob_bytes: 5242880
 # check_user_agent: "dormouse/0.1.0 (+https://github.com/caroline-jeffra/dormouse)"
 
 # Future sources (M2+) will use placeholder hosts such as gitlab.example.com.
+
+# What gets reported. Category and repo overrides arrive with the UI.
+policy:
+  active_days: 30        # a commit within this many days makes a repo "active": no bumps
+  stale_ref_days: 30     # findings from refs not fetched for this long get a warning marker
+  eol_warn_days: 90      # warn this long before a runtime, framework or image reaches EOL
+  activity: auto         # auto | full | active-only
+  cve:                   # lowest severity reported: low | moderate | high | critical
+    direct: low
+    transitive: moderate
+    dev: high
+  bumps:
+    constraint: individual   # individual | off
+    lockfile: summary        # summary | off
+  ignore:
+    - { package: "npm:caniuse-lite" }
