@@ -3,6 +3,7 @@ from time import perf_counter
 
 import pytest
 
+from dormouse.check.coverage import Bucket, bucket
 from dormouse.contract.snapshot import Usage
 from dormouse.ingest.parsers.base import ParseResult
 from dormouse.ingest.parsers.docker import MAX_EXPANDED, DockerParser, expand
@@ -181,11 +182,16 @@ services:
 """
 
 
-def test_compose_images_skip_build_only_and_resolve_defaults() -> None:
+def test_compose_images_skip_build_only_and_leave_variables_unresolved() -> None:
     result = _parse({"docker-compose.yml": COMPOSE})
     images = {(i.repository or i.raw): i for i in _images(result)}
-    assert set(images) == {"nginx", "postgres", "${REGISTRY}/redis:${TAG}", "team/tools"}
-    assert images["postgres"].tag == "16"
+    assert set(images) == {
+        "nginx",
+        "${DB_IMAGE:-postgres:16}",
+        "${REGISTRY}/redis:${TAG}",
+        "team/tools",
+    }
+    assert images["${DB_IMAGE:-postgres:16}"].unresolved is True
     assert images["${REGISTRY}/redis:${TAG}"].unresolved is True
     assert images["team/tools"].digest == "sha256:abc"
     assert images["nginx"].source_kind == "docker-compose.yml"
@@ -277,3 +283,117 @@ def test_expansion_up_to_the_cap_still_resolves() -> None:
     assert expand("$A$A", {"A": "x" * (half + 1)}) == ("$A$A", True)
     [image] = _images(_parse({"Dockerfile": f"ARG A={'a' * (MAX_EXPANDED - 3)}\nFROM $A:1\n"}))
     assert (image.unresolved, image.repository, image.tag) == (False, "a" * (MAX_EXPANDED - 3), "1")
+
+
+# A fallback for a variable the parser cannot see is only a guess: the real value may name a
+# private registry, so the bare name must not be treated as a public Docker Hub image.
+FALLBACK_REFS = [
+    "${REGISTRY-}example-app:1.4",
+    "${REGISTRY:-}example-app:1.4",
+    "${REGISTRY:+registry.example.com/}example-app:1.4",
+    "${REGISTRY+registry.example.com/}example-app:1.4",
+]
+
+
+@pytest.mark.parametrize("ref", FALLBACK_REFS)
+def test_expand_marks_an_unknown_variable_with_a_fallback_unresolved(ref: str) -> None:
+    assert expand(ref, {})[1] is True
+
+
+@pytest.mark.parametrize("ref", FALLBACK_REFS)
+def test_compose_fallback_for_an_unknown_variable_is_unresolved(ref: str) -> None:
+    [image] = _images(_parse({"docker-compose.yml": f"services:\n  a:\n    image: {ref}\n"}))
+    assert (image.unresolved, image.raw, image.registry, image.repository) == (
+        True,
+        ref,
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize("ref", FALLBACK_REFS)
+@pytest.mark.parametrize("arg", ["", "ARG REGISTRY\n"])
+def test_dockerfile_fallback_for_an_unknown_variable_is_unresolved(ref: str, arg: str) -> None:
+    [image] = _images(_parse({"Dockerfile": f"{arg}FROM {ref}\n"}))
+    assert (image.unresolved, image.raw) == (True, ref)
+
+
+@pytest.mark.parametrize(
+    ("arg", "ref", "expected"),
+    [
+        (
+            "ARG REGISTRY=registry.example.com/\n",
+            "${REGISTRY:-}example-app:1",
+            "registry.example.com",
+        ),
+        (
+            "ARG REGISTRY=registry.example.com/\n",
+            "${REGISTRY-}example-app:1",
+            "registry.example.com",
+        ),
+        (
+            "ARG REGISTRY=x\n",
+            "${REGISTRY:+registry.example.com/}example-app:1",
+            "registry.example.com",
+        ),
+        (
+            "ARG REGISTRY=\n",
+            "${REGISTRY:-registry.example.com/}example-app:1",
+            "registry.example.com",
+        ),
+    ],
+)
+def test_dockerfile_fallback_for_a_known_arg_still_resolves(
+    arg: str, ref: str, expected: str
+) -> None:
+    [image] = _images(_parse({"Dockerfile": f"{arg}FROM {ref}\n"}))
+    assert (image.unresolved, image.registry, image.repository) == (False, expected, "example-app")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"docker-compose.yml": "services:\n  a:\n    image: ${REGISTRY-}example-app:1.4\n"},
+        {"Dockerfile": "FROM ${REGISTRY:-}example-app:2\n"},
+    ],
+)
+def test_a_fallback_image_is_never_bucketed_for_a_public_lookup(files: dict[str, str]) -> None:
+    [image] = _images(_parse(files))
+    assert bucket(image, set()) == Bucket.UNRESOLVABLE
+
+
+@pytest.mark.parametrize(
+    ("ref", "tag"),
+    [
+        ("example-app:${V:-1.4}", "1.4"),
+        ("example-app:1.${V-4}", "1.4"),
+        ("registry.example.com:5000/team/example-app:20${V:+-alpine}", "20"),
+    ],
+)
+def test_a_fallback_inside_the_tag_still_resolves(ref: str, tag: str) -> None:
+    resolved, unresolved = expand(ref, {})
+    assert unresolved is False
+    assert resolved.rsplit(":", 1)[1] == tag
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "registry.example.com/${X:-example-app}:1",
+        "example-org/${X:-example-app}:1",
+        "example-app${X:-}:1",
+        "example-app@${X:-sha256:abc}",
+        "localhost:5000${X:-/example-app}:1",
+    ],
+)
+def test_a_fallback_touching_the_registry_or_repository_is_unresolved(ref: str) -> None:
+    assert expand(ref, {}) == (ref, True)
+    [image] = _images(_parse({"Dockerfile": f"FROM {ref}\n"}))
+    assert (image.unresolved, image.raw) == (True, ref)
+
+
+def test_tag_position_is_judged_on_the_expanded_text() -> None:
+    # The ``:-`` operator of an earlier reference is not a tag separator.
+    env = {"X": "registry.example.com/example-app"}
+    assert expand("${X:-a}b${Y:-c}", env)[1] is True
+    assert expand("$X:${Y:-1}", env) == ("registry.example.com/example-app:1", False)
