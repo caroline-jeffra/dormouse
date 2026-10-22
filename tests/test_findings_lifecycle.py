@@ -2,7 +2,8 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
 from dormouse.check.models import EolRelease, Severity
 from dormouse.contract.snapshot import Usage
@@ -15,6 +16,7 @@ from dormouse.db.findings import (
     SuppressionError,
     SuppressionKind,
 )
+from dormouse.db.models import SuppressionRow
 from dormouse.diff import diff_repo
 from dormouse.diff.model import Candidate, DiffResult, FindingType
 from tests.fake_state import REPO, T0, FakeState, context, package, runtime
@@ -340,3 +342,57 @@ def test_pending_baseline_subjects_expire_after_thirty_days(engine: Engine) -> N
     store.apply(REPO, _result(_candidate()), now=T0 + 31 * DAY)
     [finding] = store.findings(now=T0)
     assert finding.baseline is False
+
+
+def _vuln(*advisories: tuple[str, list[str]]) -> Candidate:
+    """A vuln candidate whose kept ids are the first of each (id, aliases) pair."""
+    return Candidate(
+        type=FindingType.VULN,
+        key="PyPI|jinja2",
+        severity=Severity.HIGH,
+        details={
+            "versions": ["2.10"],
+            "advisories": [{"id": i, "aliases": a, "severity": "high"} for i, a in advisories],
+        },
+        material=frozenset(i for i, _ in advisories),
+        ecosystem="PyPI",
+        name="jinja2",
+    )
+
+
+def test_a_kept_id_flipping_within_an_alias_group_is_not_news(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(_vuln(("PYSEC-1", ["CVE-1"]))), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    flipped = _vuln(("GHSA-1", ["CVE-1", "PYSEC-1"]))
+    assert store.apply(REPO, _result(flipped), now=T0 + DAY) == Changes(unchanged=1)
+    more_aliases = _vuln(("GHSA-1", ["CVE-1", "PYSEC-1", "CVE-9"]))
+    assert store.apply(REPO, _result(more_aliases), now=T0 + 2 * DAY) == Changes(unchanged=1)
+    [finding] = store.findings(now=T0 + 2 * DAY)
+    assert finding.suppressed_by is not None
+    assert finding.changed_at == T0
+
+
+def test_a_genuinely_new_advisory_is_news_and_lifts_ignore_version(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(_vuln(("GHSA-1", ["CVE-1"]))), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    both = _vuln(("GHSA-1", ["CVE-1"]), ("GHSA-2", ["CVE-2"]))
+    assert store.apply(REPO, _result(both), now=T0 + DAY) == Changes(changed=1)
+    [finding] = store.findings(now=T0 + DAY)
+    assert (finding.change_summary, finding.suppressed_by) == ("new: GHSA-2", None)
+
+
+def test_rows_and_ignores_from_before_alias_tracking_stay_quiet(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(_vuln(("PYSEC-1", ["GHSA-1"]))), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    with Session(engine) as session, session.begin():
+        for row in session.scalars(select(SuppressionRow)):
+            row.version_snapshot = {"material": ["PYSEC-1"], "severity": "high"}
+    flipped = _vuln(("GHSA-1", ["PYSEC-1"]))
+    assert store.apply(REPO, _result(flipped), now=T0 + DAY) == Changes(unchanged=1)
+    assert store.findings(now=T0 + DAY)[0].suppressed_by is not None
