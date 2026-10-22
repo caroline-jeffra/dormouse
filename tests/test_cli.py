@@ -4,6 +4,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 import pytest
+import respx
 from typer.testing import CliRunner
 
 from dormouse.cli import app
@@ -290,3 +291,64 @@ def test_track_warns_to_only_track_trusted_repos(code_root: Path) -> None:
 def test_scan_help_says_only_trusted_repos_are_scanned() -> None:
     result = runner.invoke(app, ["scan", "--help"])
     assert "trust" in result.stdout
+
+
+PACKAGE_JSON = json.dumps({"name": "app", "dependencies": {"left-pad": "^1.0.0"}})
+PACKAGE_LOCK = json.dumps(
+    {
+        "name": "app",
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"name": "app", "dependencies": {"left-pad": "^1.0.0"}},
+            "node_modules/left-pad": {
+                "version": "1.0.0",
+                "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz",
+            },
+        },
+    }
+)
+
+
+@pytest.fixture
+def npm_root(tmp_path: Path, init_repo: MakeRepo) -> Path:
+    root = tmp_path / "npm-code"
+    root.mkdir()
+    repo = init_repo("app")
+    commit_files(repo, {"package.json": PACKAGE_JSON, "package-lock.json": PACKAGE_LOCK})
+    fake_origin(repo, url="git@gitlab.example.com:example-org/app.git")
+    repo.rename(root / "app")
+    return root
+
+
+def _mock_world(router: respx.MockRouter, *, osv_status: int = 200) -> None:
+    router.get("https://endoflife.date/api/v1/products/full").respond(json={"result": []})
+    router.get("https://registry.npmjs.org/left-pad").respond(
+        json={"dist-tags": {"latest": "1.3.0"}, "versions": {"1.0.0": {}, "1.3.0": {}}}
+    )
+    router.post("https://api.osv.dev/v1/querybatch").respond(osv_status, json={"results": [{}]})
+
+
+def test_check_scans_then_looks_up_tracked_dependencies(npm_root: Path) -> None:
+    assert runner.invoke(app, ["repos", "discover", str(npm_root)]).exit_code == 0
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    with respx.mock as router:
+        _mock_world(router)
+        result = runner.invoke(app, ["check"])
+    assert result.exit_code == 0, result.output
+    assert "scanned 1 repos (1 changed)" in result.stdout
+    assert "checked 1 packages, 1 versions against OSV, 0 images" in result.stdout
+    assert "coverage: checked 1" in result.stdout
+    assert "registries ok" in result.stdout
+
+
+def test_check_no_scan_uses_stored_snapshots_and_fails_on_lookup_errors(npm_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    runner.invoke(app, ["scan"])
+    with respx.mock as router:
+        _mock_world(router, osv_status=400)
+        result = runner.invoke(app, ["check", "--no-scan"])
+    assert result.exit_code == 1
+    assert "scanned" not in result.stdout
+    assert "osv failed" in result.stdout
+    assert "failed: OSV npm left-pad 1.0.0" in result.stderr

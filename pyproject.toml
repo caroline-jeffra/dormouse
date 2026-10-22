@@ -60,4 +60,7 @@ addopts = "--strict-markers --strict-config"
 xfail_strict = true
 filterwarnings = ["error"]
 testpaths = ["tests"]
-markers = ["corpus: reads real repos via DORMOUSE_CORPUS (local only)"]
+markers = [
+    "corpus: reads real repos via DORMOUSE_CORPUS (local only)",
+    "network: calls the real public APIs; runs only with DORMOUSE_NETWORK=1",
+]

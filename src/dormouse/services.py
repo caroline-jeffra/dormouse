@@ -6,11 +6,14 @@ from pathlib import Path
 
 from sqlalchemy import Engine
 
+from dormouse.check.run import Checker, CheckReport
+from dormouse.check.store import StateStore
 from dormouse.config import Settings
 from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import require_git_version
+from dormouse.http import HttpClient
 from dormouse.parallel import Failed, iter_isolated
 from dormouse.sources.base import RepoSource
 from dormouse.sources.local import LocalMountSource
@@ -145,3 +148,64 @@ def inventory(engine: Engine, *, identity: str | None = None) -> list[InventoryE
         else [r for r in repos if r.tracked]
     )
     return [InventoryEntry(repo=r, snapshot=store.latest(r.identity)) for r in chosen]
+
+
+def http_client(settings: Settings) -> HttpClient:
+    return HttpClient(
+        cache_dir=settings.http_cache_dir,
+        ttl=settings.check_cache_ttl,
+        timeout=settings.check_timeout,
+        user_agent=settings.check_user_agent,
+        pool_size=settings.check_workers,
+    )
+
+
+@dataclass
+class CheckResult:
+    check: CheckReport
+    scan: ScanReport | None = None
+    discover_failed: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        scan_failed = bool(self.scan and self.scan.failed)
+        return not (scan_failed or self.discover_failed or self.check.failed)
+
+
+def check(
+    *,
+    settings: Settings,
+    engine: Engine,
+    scan: bool = True,
+    client: HttpClient | None = None,
+    now: datetime | None = None,
+) -> CheckResult:
+    """Re-discover the scan directories, scan tracked repos, then look up their dependencies.
+
+    With ``scan=False`` the latest stored snapshots are checked as they are.
+    """
+    now = now or datetime.now(UTC)
+    catalog = Catalog(engine)
+    discover_failed: list[tuple[str, str]] = []
+    scan_report = None
+    if scan:
+        for scan_dir in catalog.list_scan_dirs():
+            found = discover(scan_dir.host_path, settings=settings, engine=engine, now=now)
+            discover_failed.extend(found.failed)
+        scan_report = scan_tracked(settings=settings, engine=engine, now=now)
+    snapshots = SnapshotStore(engine)
+    usages = [u for r in catalog.list_repos(tracked=True) for u in snapshots.usages(r.identity)]
+    owned = client is None
+    client = client or http_client(settings)
+    try:
+        checker = Checker(
+            store=StateStore(engine),
+            client=client,
+            workers=settings.check_workers,
+            osv_ttl=settings.check_cache_ttl,
+        )
+        report = checker.run(usages, now=now)
+    finally:
+        if owned:
+            client.close()
+    return CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)

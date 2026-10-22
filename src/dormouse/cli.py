@@ -18,7 +18,8 @@ from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
 from dormouse.db.engine import open_engine
 from dormouse.gitio import GitTooOldError
-from dormouse.services import InventoryEntry, db_path, inventory, scan_tracked
+from dormouse.services import CheckResult, InventoryEntry, db_path, inventory, scan_tracked
+from dormouse.services import check as check_repos
 from dormouse.services import discover as discover_repos
 
 TRUST_WARNING = (
@@ -204,6 +205,52 @@ def scan(ctx: typer.Context) -> None:
     for identity, message in report.failed:
         typer.echo(f"failed: {identity}: {message}", err=True)
     if report.failed:
+        raise typer.Exit(1)
+
+
+def _print_check(result: CheckResult) -> None:
+    if result.scan is not None:
+        scan = result.scan
+        typer.echo(
+            f"scanned {scan.scanned} repos ({scan.changed} changed), "
+            f"{len(scan.missing)} missing, {len(scan.failed)} failed"
+        )
+        for identity, message in scan.failed:
+            typer.echo(f"failed: {identity}: {message}", err=True)
+    for path, error in result.discover_failed:
+        typer.echo(f"failed: {path}: {error}", err=True)
+    report = result.check
+    counts = report.counts
+    typer.echo(
+        f"checked {counts['packages']} packages, {counts['versions_queried']} versions against "
+        f"OSV, {counts['images']} images"
+    )
+    coverage = ", ".join(f"{k} {v}" for k, v in sorted(report.coverage.items()))
+    typer.echo(f"coverage: {coverage or 'no usages'}")
+    typer.echo("sources: " + ", ".join(f"{k} {v}" for k, v in report.sources.items()))
+    for target, message in report.failed:
+        typer.echo(f"failed: {target}: {message}", err=True)
+
+
+@app.command("check")
+def check_command(
+    ctx: typer.Context,
+    *,
+    no_scan: Annotated[
+        bool, typer.Option("--no-scan", help="Check the stored snapshots without rescanning.")
+    ] = False,
+) -> None:
+    """Rescan tracked repos, then look up their packages, advisories, images and runtimes.
+
+    Only package names whose origin is the public registry are sent to registries and OSV.
+    """
+    rt = runtime(ctx)
+    with _git_guard():
+        result = check_repos(
+            settings=rt.settings, engine=rt.engine, scan=not no_scan, now=datetime.now(UTC)
+        )
+    _print_check(result)
+    if not result.ok:
         raise typer.Exit(1)
 
 
