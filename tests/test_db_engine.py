@@ -1,14 +1,16 @@
+import shutil
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import inspect, text
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from dormouse.db.engine import open_engine
+from dormouse.db.engine import MIGRATIONS_DIR, make_engine, migrate, open_engine
 from dormouse.db.models import Base, RepoRow, SnapshotRow, UsageRow
 
 NOW = datetime(2024, 1, 1, tzinfo=UTC)
@@ -117,3 +119,97 @@ def test_datetimes_round_trip_as_utc_aware(tmp_path: Path) -> None:
         repo = session.query(RepoRow).one()
         assert repo.first_seen_at == NOW
         assert repo.first_seen_at.tzinfo is not None
+
+
+def _scripts_with(tmp_path: Path, extra: dict[str, str]) -> Path:
+    scripts = tmp_path / "scripts"
+    shutil.copytree(MIGRATIONS_DIR, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    for name, body in extra.items():
+        (scripts / "versions" / name).write_text(body)
+    return scripts
+
+
+_FAILING = """
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0002"
+down_revision = "0001"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.create_table("half_done", sa.Column("id", sa.Integer(), primary_key=True))
+    op.add_column("repos", sa.Column("extra", sa.String()))
+    raise RuntimeError("interrupted")
+"""
+
+_PROBE = """
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0002"
+down_revision = "0001"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.create_table("fk_probe", sa.Column("v", sa.Integer()))
+    op.execute("INSERT INTO fk_probe SELECT foreign_keys FROM pragma_foreign_keys")
+"""
+
+
+def _tables(engine: Engine) -> set[str]:
+    return set(inspect(engine).get_table_names())
+
+
+def test_a_failing_migration_leaves_the_database_at_the_prior_revision(tmp_path: Path) -> None:
+    engine = open_engine(tmp_path / "d.db")
+    tables_before = _tables(engine)
+    scripts = _scripts_with(tmp_path, {"0002_boom.py": _FAILING})
+    with pytest.raises(RuntimeError, match="interrupted"):
+        migrate(engine, scripts)
+    assert _tables(engine) == tables_before
+    assert "extra" not in {c["name"] for c in inspect(engine).get_columns("repos")}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+
+
+def test_a_failing_first_migration_leaves_an_empty_database(tmp_path: Path) -> None:
+    scripts = _scripts_with(tmp_path, {})
+    first = next((scripts / "versions").glob("0001_*.py"))
+    body = first.read_text()
+    marker = "def upgrade() -> None:\n"
+    assert marker in body
+    last_table = body.index(
+        "op.create_table(", body.index("op.create_table(", body.index(marker)) + 1
+    )
+    first.write_text(
+        body[:last_table] + "raise RuntimeError('interrupted')\n    " + body[last_table:]
+    )
+    engine = make_engine(tmp_path / "d.db")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        migrate(engine, scripts)
+    assert _tables(engine) == set()
+
+
+def test_foreign_keys_are_off_inside_a_migration_and_on_for_normal_sessions(
+    tmp_path: Path,
+) -> None:
+    engine = open_engine(tmp_path / "d.db")
+    migrate(engine, _scripts_with(tmp_path, {"0002_probe.py": _PROBE}))
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT v FROM fk_probe")).scalar() == 0
+        assert conn.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    with Session(engine) as session:
+        assert session.execute(text("PRAGMA foreign_keys")).scalar() == 1
+
+
+def test_concurrent_first_opens_serialise_instead_of_racing(tmp_path: Path) -> None:
+    path = tmp_path / "d.db"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        engines = list(pool.map(lambda _: open_engine(path), range(4)))
+    with engines[0].connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001"
