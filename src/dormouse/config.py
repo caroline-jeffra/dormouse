@@ -23,7 +23,7 @@ from pydantic_settings import (
 
 from dormouse.check.models import Severity
 from dormouse.notify.kinds import DigestKind
-from dormouse.policy import Policy
+from dormouse.policy import Policy, yaml_off
 from dormouse.urls import safe_url
 
 DEFAULT_EXCLUDE_DIRS = [
@@ -108,6 +108,8 @@ class Schedule(_Block):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"unknown timezone: {value!r}") from exc
         return value
+
+    _off = field_validator("immediate_min_severity", mode="before")(yaml_off)
 
     @field_validator("check", "digest")
     @classmethod

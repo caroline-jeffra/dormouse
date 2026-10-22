@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -501,8 +502,14 @@ def test_an_upgraded_m2_database_publishes_every_finding_exactly_once(
     assert set(carried.values()) == {1}
 
 
-def _db_bytes(data: Path) -> dict[str, bytes]:
-    return {p.name: p.read_bytes() for p in sorted(data.glob("dormouse.db*"))}
+def _db_dump(data: Path) -> list[str]:
+    """The database's logical content. Raw bytes are no use: an engine left open by an
+    earlier in-process command may checkpoint the WAL at any moment."""
+    connection = sqlite3.connect(f"file:{data / 'dormouse.db'}?mode=ro", uri=True)
+    try:
+        return list(connection.iterdump())
+    finally:
+        connection.close()
 
 
 def test_digest_dry_run_prints_and_changes_nothing_then_publishes(
@@ -515,12 +522,12 @@ def test_digest_dry_run_prints_and_changes_nothing_then_publishes(
         _osv(router, ADVISORY)
         runner.invoke(app, ["check"])
     data = tmp_path / "data"
-    before = _db_bytes(data)
+    before = _db_dump(data)
     preview = runner.invoke(app, ["digest", "--dry-run", "--category", "c"])
     assert preview.exit_code == 0, preview.output
     assert preview.stdout.startswith("c: nothing new\n")
     assert "Last checked:" in preview.stdout
-    assert _db_bytes(data) == before
+    assert _db_dump(data) == before
     published = runner.invoke(app, ["digest"])
     assert published.exit_code == 0, published.output
     assert published.stdout == "published 0 digests\n"  # nothing new, publish_empty off

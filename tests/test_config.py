@@ -225,3 +225,14 @@ def test_schedule_server_and_channels_are_validated(tmp_path: Path, yaml: str) -
     cfg.write_text(yaml + "\n")
     with pytest.raises(ValidationError):
         load_settings(cfg)
+
+
+def test_a_bare_yaml_off_means_off(tmp_path: Path) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text(
+        "schedule: {immediate_min_severity: off}\n"
+        "policy: {bumps: {constraint: off, lockfile: off}}\n"
+    )
+    settings = load_settings(cfg)
+    assert settings.schedule.immediate_min_severity == "off"
+    assert (settings.policy.bumps.constraint, settings.policy.bumps.lockfile) == ("off", "off")

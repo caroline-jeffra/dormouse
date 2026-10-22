@@ -148,3 +148,30 @@ def test_filtered_feed_channels_from_settings(engine: Engine) -> None:
     publisher.publish(_draft(), now=NOW, publish_empty=False)
     alert = publisher.publish(_draft(kind=DigestKind.ALERT), now=NOW, publish_empty=False)
     assert [d.id for d in feed_digests(engine, feed=None, limit=52)] == [alert]
+
+
+class Crashing:
+    """Simulates the process dying after the publish commit, before delivery finishes."""
+
+    name = "feed"
+
+    def accepts(self, digest: StoredDigest) -> bool:
+        return True
+
+    def deliver(self, digest: StoredDigest) -> DeliveryResult:
+        raise KeyboardInterrupt
+
+
+def test_a_digest_interrupted_before_delivery_is_delivered_by_the_next_publish(
+    engine: Engine,
+) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        Publisher(engine, [Crashing()]).publish(_draft(), now=NOW, publish_empty=False)
+    with Session(engine) as session:
+        assert [r.status for r in session.scalars(select(DeliveryRow))] == ["pending"]
+    assert feed_digests(engine, feed="work", limit=52) == []
+    Publisher(engine, [FeedChannel()]).publish(_draft(title="next"), now=NOW, publish_empty=False)
+    assert [d.title for d in feed_digests(engine, feed="work", limit=52)] == [
+        "next",
+        "work: 1 high across 1 repo",
+    ]

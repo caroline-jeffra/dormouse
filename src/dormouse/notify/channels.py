@@ -44,6 +44,8 @@ class DeliveryResult:
 
 
 class DeliveryStatus(StrEnum):
+    PENDING = "pending"
+    """Recorded with the digest, before delivery: survives a crash between the two."""
     OK = "ok"
     FAILED = "failed"
 
@@ -148,7 +150,18 @@ class Publisher:
             self._mark(session, draft, now)
             session.flush()
             stored = _stored(row)
-        self._deliver(stored, now=now)
+            wanted = [c for c in self._channels if c.accepts(stored)]
+            for channel in wanted:
+                session.add(
+                    DeliveryRow(
+                        digest_id=row.id,
+                        channel=channel.name,
+                        status=str(DeliveryStatus.PENDING),
+                        attempted_at=now,
+                    )
+                )
+        for channel in wanted:
+            self._attempt(channel, stored, now=now)
         self.retry_failed(now=now, skip=stored.id)
         return stored.id
 
@@ -185,11 +198,6 @@ class Publisher:
                 .values(cleared_published_at=now)
             )
 
-    def _deliver(self, digest: StoredDigest, *, now: datetime) -> None:
-        for channel in self._channels:
-            if channel.accepts(digest):
-                self._attempt(channel, digest, now=now)
-
     def _attempt(self, channel: Channel, digest: StoredDigest, *, now: datetime) -> None:
         try:
             result = channel.deliver(digest)
@@ -209,13 +217,14 @@ class Publisher:
             row.error = result.error
 
     def retry_failed(self, *, now: datetime, skip: int | None = None) -> None:
-        """Deliver again every stored digest a channel failed to take; never rebuilt."""
+        """Deliver again every stored digest a channel has not taken (it failed, or the
+        process stopped before delivering); the digest is never rebuilt."""
         by_name = {c.name: c for c in self._channels}
         with Session(self._engine) as session:
             failed = session.execute(
                 select(DeliveryRow.channel, DigestRow)
                 .join(DigestRow, DigestRow.id == DeliveryRow.digest_id)
-                .where(DeliveryRow.status == str(DeliveryStatus.FAILED))
+                .where(DeliveryRow.status != str(DeliveryStatus.OK))
                 .order_by(DigestRow.id)
             ).all()
             retries = [(name, _stored(d)) for name, d in failed if d.id != skip]

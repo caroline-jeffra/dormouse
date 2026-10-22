@@ -30,9 +30,16 @@ class CveThresholds(_Strict):
     dev: Severity = Severity.HIGH
 
 
+def yaml_off(value: object) -> object:
+    """YAML 1.1 reads a bare ``off`` as False; take it to mean the string "off"."""
+    return "off" if value is False else value
+
+
 class BumpReporting(_Strict):
     constraint: Literal["individual", "off"] = "individual"
     lockfile: Literal["summary", "off"] = "summary"
+
+    _off = field_validator("constraint", "lockfile", mode="before")(yaml_off)
 
 
 _IGNORABLE_ECOSYSTEMS = {e.lower(): e for e in (ECOSYSTEM_NPM, ECOSYSTEM_PYPI, ECOSYSTEM_PACKAGIST)}
