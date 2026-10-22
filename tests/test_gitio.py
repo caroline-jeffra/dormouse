@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 
 from dormouse.contract.snapshot import RefRung
-from dormouse.gitio import BlobTooLargeError, EmptyRepoError, GitError, GitRepo
+from dormouse.gitio import (
+    MAX_COMMIT_HEADER_BYTES,
+    BlobTooLargeError,
+    EmptyRepoError,
+    GitError,
+    GitRepo,
+)
+from dormouse.tree import TreeTooLargeError
 from tests.conftest import commit_files, fake_origin, git
 
 MakeRepo = Callable[..., Path]
@@ -196,3 +203,167 @@ def test_missing_object_in_a_promisor_repo_never_lazy_fetches(
     with pytest.raises(GitError):
         tree.read("package.json")
     assert not marker.exists()
+
+
+class _SpyPopen(subprocess.Popen):  # type: ignore[type-arg]
+    instances: list["_SpyPopen"] = []  # noqa: RUF012
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.kwargs = kwargs
+        super().__init__(*args, **kwargs)  # type: ignore[call-overload]
+        if "core.hooksPath=/dev/null" in str(args):  # only dormouse's hardened git calls
+            self.instances.append(self)
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> list[_SpyPopen]:
+    _SpyPopen.instances = []
+    monkeypatch.setattr(subprocess, "Popen", _SpyPopen)
+    return _SpyPopen.instances
+
+
+def _write_object(repo: Path, kind: str, body: bytes) -> str:
+    return (
+        subprocess.run(
+            ["git", "-C", str(repo), "hash-object", "-t", kind, "-w", "--literally", "--stdin"],
+            input=body,
+            check=True,
+            capture_output=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+
+
+def test_tree_listing_aborts_past_the_path_limit(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    sha = commit_files(repo, {f"d/f{i}.txt": "x" for i in range(10)})
+    assert len(GitRepo(repo, max_tree_paths=10).tree(sha).paths()) == 10
+    with pytest.raises(TreeTooLargeError, match="more than 9 paths"):
+        GitRepo(repo, max_tree_paths=9).tree(sha).paths()
+
+
+def test_tree_listing_is_streamed_and_the_process_killed_on_abort(
+    init_repo: MakeRepo, spawned: list[_SpyPopen]
+) -> None:
+    repo = init_repo()
+    sha = commit_files(repo, {f"f{i}.txt": "x" for i in range(300)})
+    with pytest.raises(TreeTooLargeError):
+        GitRepo(repo, max_tree_paths=5).tree(sha).paths()
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None
+
+
+def test_tree_entry_with_an_absurd_path_length_is_a_limit_error(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    blob = _write_object(repo, "blob", b"x")
+    name = b"a" * 20_000
+    tree = _write_object(repo, "tree", b"100644 " + name + b"\0" + bytes.fromhex(blob))
+    commit = _write_object(
+        repo,
+        "commit",
+        f"tree {tree}\nauthor T <t@example.com> 1 +0000\n"
+        f"committer T <t@example.com> 1 +0000\n\nm\n".encode(),
+    )
+    with pytest.raises(TreeTooLargeError):
+        GitRepo(repo).tree(commit).paths()
+
+
+def test_a_tree_entry_naming_a_tag_is_not_read_as_a_blob(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    commit_files(repo, {"seed.txt": "s"})
+    big = _write_object(repo, "blob", b"x" * 5000)
+    git(repo, "tag", "-a", "-m", "t", "bigtag", big)
+    tag = git(repo, "rev-parse", "bigtag")
+    assert git(repo, "cat-file", "-t", tag) == "tag"
+    tree = _write_object(repo, "tree", b"100644 big.txt\0" + bytes.fromhex(tag))
+    commit = _write_object(
+        repo,
+        "commit",
+        f"tree {tree}\nauthor T <t@example.com> 1 +0000\n"
+        f"committer T <t@example.com> 1 +0000\n\nm\n".encode(),
+    )
+    reader = GitRepo(repo, max_blob_bytes=1000).tree(commit)
+    assert reader.paths() == ["big.txt"]
+    with pytest.raises(GitError, match="not a blob"):
+        reader.read("big.txt")
+
+
+def test_replace_refs_cannot_swap_an_object_past_the_size_check(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    sha = commit_files(repo, {"a.txt": "tiny"})
+    small = git(repo, "rev-parse", "HEAD:a.txt")
+    big = _write_object(repo, "blob", b"x" * 5000)
+    git(repo, "replace", small, big)
+    assert GitRepo(repo, max_blob_bytes=1000).tree(sha).read("a.txt") == b"tiny"
+
+
+def test_commit_time_does_not_read_a_huge_message(
+    init_repo: MakeRepo, spawned: list[_SpyPopen], tmp_path: Path
+) -> None:
+    repo = init_repo()
+    commit_files(repo, {"a.txt": "1"})
+    message = tmp_path / "msg"
+    message.write_bytes(b"subject\n\n" + b"m" * 20_000_000)
+    git(repo, "commit", "--quiet", "--allow-empty", "-F", str(message))
+    sha = git(repo, "rev-parse", "HEAD")
+    assert GitRepo(repo).commit_time(sha) == datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None  # killed or finished; never left running
+
+
+def test_commit_header_larger_than_the_cap_is_an_error(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    commit_files(repo, {"a.txt": "1"})
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    padding = "x" * (MAX_COMMIT_HEADER_BYTES + 10)
+    body = (
+        f"tree {tree}\nauthor T <t@example.com> 1 +0000\n"
+        f"committer T <t@example.com> 1 +0000\nfoo {padding}\n\nm\n"
+    )
+    commit = _write_object(repo, "commit", body.encode())
+    with pytest.raises(GitError, match="header"):
+        GitRepo(repo).commit_time(commit)
+
+
+def test_commit_without_a_message_still_has_its_time(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    commit_files(repo, {"a.txt": "1"})
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    body = (
+        f"tree {tree}\nauthor T <t@example.com> 1 +0000\n"
+        "committer T <t@example.com> 1700000000 +0000\n"
+    )
+    commit = _write_object(repo, "commit", body.encode())
+    assert GitRepo(repo).commit_time(commit) == datetime.fromtimestamp(1_700_000_000, UTC)
+
+
+def test_streaming_a_failing_command_raises(init_repo: MakeRepo) -> None:
+    repo = init_repo()
+    commit_files(repo, {"a.txt": "1"})
+    with pytest.raises(GitError):
+        GitRepo(repo).tree("0" * 40).paths()
+
+
+def test_every_git_process_gets_its_own_session(
+    init_repo: MakeRepo, spawned: list[_SpyPopen], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[dict[str, object]] = []
+    real_run = subprocess.run
+
+    def spy_run(*args: object, **kwargs: object) -> object:
+        if "core.hooksPath=/dev/null" in str(args):
+            runs.append(kwargs)
+        return real_run(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    repo = init_repo()
+    sha = commit_files(repo, {"a.txt": "1"})
+    gitrepo = GitRepo(repo)
+    gitrepo.resolve_ref()
+    gitrepo.commit_time(sha)
+    gitrepo.tree(sha).read("a.txt")
+    assert runs
+    assert all(kw.get("start_new_session") is True for kw in runs)
+    assert spawned
+    assert all(p.kwargs.get("start_new_session") is True for p in spawned)

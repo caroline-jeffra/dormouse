@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from importlib.metadata import version
 
+from dormouse.config import DEFAULT_MAX_READ_BYTES
 from dormouse.contract.snapshot import (
     Producer,
     RefRung,
@@ -17,7 +18,7 @@ from dormouse.contract.snapshot import (
 )
 from dormouse.ingest.parsers import PARSERS
 from dormouse.ingest.parsers.base import Parser, ParseResult, matches_any
-from dormouse.tree import Tree
+from dormouse.tree import ReadBudgetExceededError, Tree
 
 
 @dataclass
@@ -44,7 +45,14 @@ def _excluded(path: str, exclude_dirs: Sequence[str]) -> bool:
     return any(part in exclude_dirs for part in path.split("/")[:-1])
 
 
-def ingest(tree: Tree, meta: IngestMeta, parsers: Sequence[Parser] | None = None) -> Snapshot:
+def ingest(
+    tree: Tree,
+    meta: IngestMeta,
+    parsers: Sequence[Parser] | None = None,
+    *,
+    max_read_bytes: int = DEFAULT_MAX_READ_BYTES,
+) -> Snapshot:
+    """Parse ``tree`` into a snapshot; raises ``ReadBudgetExceededError`` past the byte budget."""
     active = PARSERS if parsers is None else parsers
     warnings = list(meta.warnings)
 
@@ -55,13 +63,21 @@ def ingest(tree: Tree, meta: IngestMeta, parsers: Sequence[Parser] | None = None
         and any(matches_any(path, p.filenames) for p in active)
     ]
     raw: dict[str, bytes] = {}
+    total = 0
     for path in wanted:
         try:
-            raw[path] = tree.read(path)
+            data = tree.read(path)
         except Exception as exc:
             warnings.append(
                 SnapshotWarning(code="unreadable-file", path=path, message=type(exc).__name__)
             )
+            continue
+        total += len(data)
+        if total > max_read_bytes:
+            raise ReadBudgetExceededError(
+                f"read more than {max_read_bytes} bytes of manifests (at {path})"
+            )
+        raw[path] = data
     files: Mapping[str, bytes] = {
         path: data.removeprefix(codecs.BOM_UTF8) for path, data in raw.items()
     }

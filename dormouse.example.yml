@@ -14,4 +14,11 @@ exclude_dirs:
   - vendor
   - .venv
 
+# Hard per-repo limits. A repo over a limit fails its scan (its previous snapshot is kept).
+# max_tree_paths: files in the default-branch tree; max_read_bytes: total manifest bytes read
+# per repo; max_blob_bytes: size of any single file read.
+max_tree_paths: 200000
+max_read_bytes: 52428800
+max_blob_bytes: 5242880
+
 # Future sources (M2+) will use placeholder hosts such as gitlab.example.com.

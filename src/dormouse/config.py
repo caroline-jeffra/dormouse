@@ -5,6 +5,7 @@ file fails loudly instead of being silently ignored.
 """
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
@@ -26,6 +27,19 @@ DEFAULT_EXCLUDE_DIRS = [
     "build",
 ]
 
+DEFAULT_MAX_TREE_PATHS = 200_000
+DEFAULT_MAX_READ_BYTES = 50 * 1024 * 1024
+DEFAULT_MAX_BLOB_BYTES = 5 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Hard per-repo resource limits; exceeding one fails that repo's scan."""
+
+    max_tree_paths: int = DEFAULT_MAX_TREE_PATHS
+    max_read_bytes: int = DEFAULT_MAX_READ_BYTES
+    max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES
+
 
 class Mount(BaseModel):
     """A host directory visible inside the container at ``container_path``."""
@@ -44,6 +58,14 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default_factory=_default_data_dir)
     mounts: list[Mount] = []
     exclude_dirs: list[str] = list(DEFAULT_EXCLUDE_DIRS)
+    # Hard per-repo limits: a repo that exceeds one fails its scan instead of being truncated.
+    max_tree_paths: int = Field(default=DEFAULT_MAX_TREE_PATHS, gt=0)
+    max_read_bytes: int = Field(default=DEFAULT_MAX_READ_BYTES, gt=0)
+    max_blob_bytes: int = Field(default=DEFAULT_MAX_BLOB_BYTES, gt=0)
+
+    @property
+    def limits(self) -> Limits:
+        return Limits(self.max_tree_paths, self.max_read_bytes, self.max_blob_bytes)
 
     @field_validator("data_dir")
     @classmethod

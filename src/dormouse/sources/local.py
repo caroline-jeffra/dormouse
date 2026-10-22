@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
 
-from dormouse.config import Mount
+from dormouse.config import Limits, Mount
 from dormouse.contract.identity import local_identity, normalise_remote
 from dormouse.contract.snapshot import Snapshot
 from dormouse.gitio import GitRepo, GitTooOldError
@@ -24,10 +24,13 @@ class LocalMountSource:
         mounts: Sequence[Mount] = (),
         exclude_dirs: Sequence[str] = (),
         hostname: str | None = None,
+        *,
+        limits: Limits = Limits(),  # noqa: B008  (frozen)
     ) -> None:
         self._mounts = list(mounts)
         self._exclude = set(exclude_dirs)
         self._hostname = hostname or socket.gethostname()
+        self._limits = limits
 
     def to_container(self, host_path: str) -> Path:
         if not self._mounts:
@@ -105,7 +108,11 @@ class LocalMountSource:
             return False
 
     def scan(self, host_path: str, *, identity: str, now: datetime) -> Snapshot:
-        repo = GitRepo(self.to_container(host_path))
+        repo = GitRepo(
+            self.to_container(host_path),
+            max_blob_bytes=self._limits.max_blob_bytes,
+            max_tree_paths=self._limits.max_tree_paths,
+        )
         ref = repo.resolve_ref()
         meta = IngestMeta(
             identity=identity,
@@ -119,4 +126,4 @@ class LocalMountSource:
             exclude_dirs=sorted(self._exclude),
             warnings=list(ref.warnings),
         )
-        return ingest(repo.tree(ref.sha), meta)
+        return ingest(repo.tree(ref.sha), meta, max_read_bytes=self._limits.max_read_bytes)

@@ -5,7 +5,7 @@ import pytest
 
 from dormouse.contract.snapshot import Usage
 from dormouse.ingest.parsers.base import ParseResult
-from dormouse.ingest.parsers.docker import DockerParser
+from dormouse.ingest.parsers.docker import DockerParser, expand
 from tests.helpers import assert_parser_contract
 
 
@@ -236,3 +236,20 @@ def test_compose_anchors_and_merges_still_parse() -> None:
     )
     assert result.warnings == []
     assert sorted(u.repository or "" for u in _images(result)) == ["nginx", "redis"]
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    ["${" * 100_000, "${a}" * 20_000 + "${" * 50_000, "$" * 200_000, "${" * 50_000 + "}"],
+)
+def test_expand_is_linear_on_unterminated_braces(hostile: str) -> None:
+    started = perf_counter()
+    expand(hostile, {"a": "b"})
+    assert perf_counter() - started < 1.0
+
+
+def test_expand_splits_at_the_last_brace_without_changing_results() -> None:
+    env = {"A": "1"}
+    assert expand("x${A}y$A${B", env) == ("x1y1${B", False)
+    assert expand("$A ${${A}", env) == ("1 ${${A}", True)
+    assert expand("${A:-${B}} ${", env) == ("1} ${", False)

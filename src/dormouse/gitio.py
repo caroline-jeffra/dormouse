@@ -8,15 +8,28 @@ import functools
 import os
 import re
 import subprocess
+import tempfile
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from io import BufferedReader
 from pathlib import Path
+from typing import IO
 
+from dormouse.config import DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_TREE_PATHS
 from dormouse.contract.identity import redact_url
 from dormouse.contract.snapshot import RefRung, SnapshotWarning
+from dormouse.tree import TreeTooLargeError
 
 DEFAULT_BRANCHES = ("main", "master", "develop")
-MAX_BLOB_BYTES = 5 * 1024 * 1024
+# ``ls-tree`` output is capped by bytes as well as by path count, so long paths cannot defeat
+# the count; a commit header (everything before the message) is capped likewise.
+MAX_TREE_BYTES = 64 * 1024 * 1024
+MAX_TREE_ENTRY_BYTES = 8 * 1024
+MAX_COMMIT_HEADER_BYTES = 64 * 1024
+READ_CHUNK = 64 * 1024
 TIMEOUT_SECONDS = 30
 # GIT_NO_LAZY_FETCH, which keeps partial-clone repos from running repo-configured transports,
 # is ignored by older git.
@@ -113,15 +126,51 @@ class ResolvedRef:
     warnings: list[SnapshotWarning] = field(default_factory=list)
 
 
+@dataclass
+class _Running:
+    """A streaming git process; ``check`` must be called once its output ran to the end."""
+
+    proc: "subprocess.Popen[bytes]"
+    stderr: IO[bytes]
+    timed_out: threading.Event
+    description: str
+
+    def read(self) -> bytes:
+        """The next chunk of output; empty at end of output."""
+        stdout = self.proc.stdout
+        if not isinstance(stdout, BufferedReader):
+            raise GitError(f"{self.description}: no output pipe")
+        return stdout.read1(READ_CHUNK)
+
+    def check(self) -> None:
+        returncode = self.proc.wait()
+        if self.timed_out.is_set():
+            raise GitError(f"{self.description} timed out")
+        if returncode != 0:
+            self.stderr.seek(0)
+            message = _text(self.stderr.read(4096)).strip()
+            raise GitError(f"{self.description} failed: {message}")
+
+
 class GitRepo:
-    def __init__(self, path: Path, *, max_blob_bytes: int = MAX_BLOB_BYTES) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
+        max_tree_paths: int = DEFAULT_MAX_TREE_PATHS,
+    ) -> None:
         require_git_version()
         self.path = path
         self.max_blob_bytes = max_blob_bytes
+        self.max_tree_paths = max_tree_paths
 
-    def run(self, *args: str, check: bool = True) -> bytes:
-        """Run one git plumbing command; with ``check=False`` failure yields empty output."""
-        env = {
+    def _argv(self, args: tuple[str, ...]) -> list[str]:
+        return ["git", *_HARDENING, "-C", str(self.path), *args]
+
+    @staticmethod
+    def _env() -> dict[str, str]:
+        return {
             **os.environ,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_OPTIONAL_LOCKS": "0",
@@ -129,15 +178,54 @@ class GitRepo:
             # A promisor (partial-clone) repo would otherwise fetch missing objects on demand,
             # running repo-configured transports (uploadpack, sshCommand) and writing objects.
             "GIT_NO_LAZY_FETCH": "1",
+            # refs/replace/* is repo-controlled: it could swap any object, size check included.
+            "GIT_NO_REPLACE_OBJECTS": "1",
         }
+
+    @contextmanager
+    def stream(self, *args: str) -> Iterator[_Running]:
+        """Run git with its output readable incrementally; the process is killed on exit.
+
+        Lets a reader stop early (or bail out on a limit) without buffering the whole output.
+        """
+        with tempfile.TemporaryFile() as stderr:
+            proc = subprocess.Popen(
+                self._argv(args),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                env=self._env(),
+                start_new_session=True,
+            )
+            timed_out = threading.Event()
+
+            def expire() -> None:
+                timed_out.set()
+                proc.kill()
+
+            timer = threading.Timer(TIMEOUT_SECONDS, expire)
+            timer.start()
+            try:
+                yield _Running(proc, stderr, timed_out, f"git {args[0]} in {self.path}")
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                if proc.stdout is not None:
+                    proc.stdout.close()
+
+    def run(self, *args: str, check: bool = True) -> bytes:
+        """Run one git plumbing command; with ``check=False`` failure yields empty output."""
         try:
             result = subprocess.run(
-                ["git", *_HARDENING, "-C", str(self.path), *args],
+                self._argv(args),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                env=env,
+                env=self._env(),
                 timeout=TIMEOUT_SECONDS,
                 check=False,
+                start_new_session=True,
             )
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"git {args[0]} timed out in {self.path}") from exc
@@ -191,8 +279,7 @@ class GitRepo:
         Uses ``cat-file`` rather than porcelain ``log``, which honours repo-local
         ``log.showSignature`` and would run a repo-configured ``gpg.program``.
         """
-        raw = self.run("cat-file", "commit", sha)
-        header, _, _ = raw.partition(b"\n\n")
+        header = self._commit_header(sha)
         for line in header.split(b"\n"):
             if line.startswith(b"committer "):
                 tokens = line.split()
@@ -201,6 +288,20 @@ class GitRepo:
                 except (IndexError, ValueError, OverflowError, OSError) as exc:
                     raise GitError(f"unparseable committer line in {sha}") from exc
         raise GitError(f"commit {sha} has no committer line")
+
+    def _commit_header(self, sha: str) -> bytes:
+        """Everything before the first blank line; the message (any size) is never read."""
+        header = b""
+        with self.stream("cat-file", "commit", sha) as running:
+            while chunk := running.read():
+                header += chunk
+                end = header.find(b"\n\n")
+                if end != -1 and end <= MAX_COMMIT_HEADER_BYTES:
+                    return header[:end]
+                if len(header) > MAX_COMMIT_HEADER_BYTES:
+                    raise GitError(f"commit {sha} header exceeds {MAX_COMMIT_HEADER_BYTES} bytes")
+            running.check()
+        return header
 
     def last_fetch_time(self) -> datetime | None:
         out = _text(self.run("rev-parse", "--git-path", "FETCH_HEAD", check=False)).strip()
@@ -235,23 +336,52 @@ class GitTree:
 
     def _entries(self) -> dict[str, str]:
         if self._blobs is None:
-            raw = self._repo.run("ls-tree", "-r", "-z", self._sha)
-            blobs: dict[str, str] = {}
-            for entry in raw.split(b"\0"):
-                if not entry:
-                    continue
-                meta, _, path = entry.partition(b"\t")
-                _mode, kind, blob = _text(meta).split(" ")
-                if kind == "blob":
-                    blobs[path.decode("utf-8", "surrogateescape")] = blob
-            self._blobs = blobs
+            self._blobs = self._list_blobs()
         return self._blobs
+
+    def _list_blobs(self) -> dict[str, str]:
+        """Stream ``ls-tree -r``, aborting past the path-count or byte limit."""
+        limit = self._repo.max_tree_paths
+        blobs: dict[str, str] = {}
+        seen = 0
+        total = 0
+        pending = b""
+        with self._repo.stream("ls-tree", "-r", "-z", self._sha) as running:
+            while chunk := running.read():
+                total += len(chunk)
+                if total > MAX_TREE_BYTES:
+                    raise TreeTooLargeError(f"tree listing exceeds {MAX_TREE_BYTES} bytes")
+                *entries, pending = (pending + chunk).split(b"\0")
+                for entry in (*entries, pending):
+                    if len(entry) > MAX_TREE_ENTRY_BYTES:
+                        raise TreeTooLargeError(f"tree entry exceeds {MAX_TREE_ENTRY_BYTES} bytes")
+                for entry in entries:
+                    seen += 1
+                    if seen > limit:
+                        raise TreeTooLargeError(f"tree lists more than {limit} paths")
+                    self._add(blobs, entry)
+            running.check()
+        if pending:
+            self._add(blobs, pending)
+        return blobs
+
+    @staticmethod
+    def _add(blobs: dict[str, str], entry: bytes) -> None:
+        meta, _, path = entry.partition(b"\t")
+        _mode, kind, blob = _text(meta).split(" ")
+        if kind == "blob":
+            blobs[path.decode("utf-8", "surrogateescape")] = blob
 
     def paths(self) -> list[str]:
         return list(self._entries())
 
     def read(self, path: str) -> bytes:
+        """The blob at ``path``. The type and size are checked on the very id that is read."""
         blob = self._entries()[path]
+        kind = _text(self._repo.run("cat-file", "-t", blob)).strip()
+        if kind != "blob":
+            # A crafted tree can name a tag here; reading it as a blob would peel to its target.
+            raise GitError(f"{path} is a {kind} object, not a blob")
         size = int(_text(self._repo.run("cat-file", "-s", blob)).strip())
         if size > self._repo.max_blob_bytes:
             raise BlobTooLargeError(f"{path} is {size} bytes")

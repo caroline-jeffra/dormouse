@@ -20,7 +20,9 @@ def db_path(settings: Settings) -> Path:
 
 
 def _source(settings: Settings, source: RepoSource | None) -> RepoSource:
-    return source or LocalMountSource(settings.mounts, settings.exclude_dirs)
+    return source or LocalMountSource(
+        settings.mounts, settings.exclude_dirs, limits=settings.limits
+    )
 
 
 @dataclass

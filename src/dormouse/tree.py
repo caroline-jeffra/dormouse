@@ -11,3 +11,15 @@ class Tree(Protocol):
     def read(self, path: str) -> bytes:
         """The bytes of one file. Raises if the path is absent or unreadable."""
         ...
+
+
+class ResourceLimitError(Exception):
+    """A repo exceeded a hard resource limit; its scan must fail rather than be truncated."""
+
+
+class TreeTooLargeError(ResourceLimitError):
+    """The tree lists more paths (or path bytes) than the configured limit."""
+
+
+class ReadBudgetExceededError(ResourceLimitError):
+    """The files read from one repo exceeded the total byte budget."""

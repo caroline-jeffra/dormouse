@@ -24,6 +24,7 @@ from dormouse.ingest.parsers.base import ParseResult, basename, matches_any
 
 RUNTIME_IMAGES = {"php", "node", "python"}
 _VAR = re.compile(r"\$(?:\{(?P<braced>[^}]*)\}|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
+_BARE = re.compile(r"\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*)")
 _BRACED = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<op>:?[-+])(?P<arg>.*))?$")
 _HEREDOC = re.compile(r"<<-?\s*[\"']?(?P<word>[A-Za-z_][A-Za-z0-9_]*)[\"']?")
 _TAG_VERSION = re.compile(r"^\d+(\.\d+){0,2}")
@@ -35,8 +36,9 @@ def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
 
     def replace(match: re.Match[str]) -> str:
         nonlocal unresolved
-        parts = _BRACED.match(match["braced"]) if match["braced"] is not None else None
-        name = match["bare"] if match["braced"] is None else (parts["name"] if parts else None)
+        braced = match.groupdict().get("braced")
+        parts = _BRACED.match(braced) if braced is not None else None
+        name = match["bare"] if braced is None else (parts["name"] if parts else None)
         op = parts["op"] if parts else None
         arg = (parts["arg"] or "") if parts else ""
         value = env.get(name) if name else None
@@ -49,7 +51,12 @@ def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
             return match[0]
         return value
 
-    return _VAR.sub(replace, text), unresolved
+    # A ``${`` with no ``}`` after it can never match, but the regex would scan to the end of
+    # the text to find that out, once per ``${`` (quadratic). Past the last ``}`` only bare
+    # ``$NAME`` can match, so split there and give the tail the pattern that cannot rescan.
+    cut = text.rfind("}") + 1
+    expanded = _VAR.sub(replace, text[:cut]) + _BARE.sub(replace, text[cut:])
+    return expanded, unresolved
 
 
 def split_image(ref: str) -> tuple[str | None, str, str | None, str | None]:

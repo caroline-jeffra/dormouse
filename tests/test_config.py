@@ -3,12 +3,18 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from dormouse.config import Mount, load_settings
+from dormouse.config import Limits, Mount, load_settings
 
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("DORMOUSE_DATA_DIR", "DORMOUSE_EXCLUDE_DIRS", "DORMOUSE_CONFIG"):
+    for key in (
+        "DORMOUSE_DATA_DIR",
+        "DORMOUSE_EXCLUDE_DIRS",
+        "DORMOUSE_CONFIG",
+        "DORMOUSE_MAX_TREE_PATHS",
+        "DORMOUSE_MAX_READ_BYTES",
+    ):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -69,3 +75,20 @@ def test_tilde_in_data_dir_is_expanded(tmp_path: Path, monkeypatch: pytest.Monke
     cfg = tmp_path / "dormouse.yml"
     cfg.write_text("data_dir: ~/dm\n")
     assert load_settings(cfg).data_dir == tmp_path / "dm"
+
+
+def test_resource_limit_defaults_yaml_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert load_settings(None).limits == Limits(200_000, 50 * 1024 * 1024, 5 * 1024 * 1024)
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text("max_tree_paths: 10\nmax_blob_bytes: 99\n")
+    monkeypatch.setenv("DORMOUSE_MAX_READ_BYTES", "7")
+    assert load_settings(cfg).limits == Limits(10, 7, 99)
+
+
+def test_limits_must_be_positive(tmp_path: Path) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text("max_tree_paths: 0\n")
+    with pytest.raises(ValidationError):
+        load_settings(cfg)

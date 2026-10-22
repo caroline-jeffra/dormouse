@@ -14,6 +14,7 @@ from dormouse.contract.snapshot import (
 )
 from dormouse.ingest import IngestMeta, ingest
 from dormouse.ingest.parsers.base import ParseResult
+from dormouse.tree import ReadBudgetExceededError
 from tests.helpers import MemoryTree, assert_parser_contract
 
 NOW = datetime(2024, 3, 1, tzinfo=UTC)
@@ -151,3 +152,17 @@ def test_contract_helper_rejects_runtime_without_role() -> None:
         assert_parser_contract(ParseResult(manifests=[manifest], usages=[usage]))
     ok = usage.model_copy(update={"role": Role.CONSTRAINT})
     assert_parser_contract(ParseResult(manifests=[manifest], usages=[ok]))
+
+
+def test_total_bytes_read_is_budgeted_and_exceeding_it_fails_the_ingest() -> None:
+    files = {f"d{i}/stub.txt": "a" * 10 for i in range(3)}
+    ingest(MemoryTree(files), _meta(), parsers=[StubParser()], max_read_bytes=30)
+    with pytest.raises(ReadBudgetExceededError):
+        ingest(MemoryTree(files), _meta(), parsers=[StubParser()], max_read_bytes=29)
+
+
+def test_the_budget_stops_reading_instead_of_collecting_a_partial_result() -> None:
+    tree = MemoryTree({f"d{i}/stub.txt": "a" * 10 for i in range(5)})
+    with pytest.raises(ReadBudgetExceededError):
+        ingest(tree, _meta(), parsers=[StubParser()], max_read_bytes=25)
+    assert len(tree.reads) == 3
