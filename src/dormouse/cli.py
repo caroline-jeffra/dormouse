@@ -26,6 +26,7 @@ from dormouse.db.findings import (
 )
 from dormouse.db.findings import NotFoundError as FindingNotFoundError
 from dormouse.gitio import GitTooOldError
+from dormouse.lock import LockHeldError
 from dormouse.render import describe
 from dormouse.report import Reporter
 from dormouse.services import CheckResult, InventoryEntry, db_path, inventory, scan_tracked
@@ -84,6 +85,19 @@ def _git_guard() -> Iterator[None]:
     except GitTooOldError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
+
+
+EXIT_BUSY = 75
+"""EX_TEMPFAIL: another run holds the lock; trying again later will work."""
+
+
+@contextmanager
+def _lock_guard() -> Iterator[None]:
+    try:
+        yield
+    except LockHeldError as exc:
+        typer.echo(f"skipped: {exc}", err=True)
+        raise typer.Exit(EXIT_BUSY) from exc
 
 
 def _version_callback(value: bool) -> None:
@@ -247,6 +261,9 @@ def _print_check(result: CheckResult) -> None:
         f"findings in {len(result.findings)} repos: {totals['opened']} new, "
         f"{totals['changed']} changed, {totals['reopened']} reopened, {totals['resolved']} resolved"
     )
+    if result.published:
+        kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(result.published.items()))
+        typer.echo(f"published: {kinds}")
     if result.notes:
         typer.echo(f"{len(result.notes)} notes (e.g. constraints Dormouse cannot read):", err=True)
         for note in result.notes:
@@ -268,7 +285,7 @@ def check_command(
     Only package names whose origin is the public registry are sent to registries and OSV.
     """
     rt = runtime(ctx)
-    with _git_guard():
+    with _git_guard(), _lock_guard():
         result = check_repos(
             settings=rt.settings, engine=rt.engine, scan=not no_scan, now=datetime.now(UTC)
         )

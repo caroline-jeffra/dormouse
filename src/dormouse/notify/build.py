@@ -130,7 +130,9 @@ def _counts(shown: list[FindingView], *, resolved: int, alerted: int) -> dict[st
 def build_alert(state: FeedState, threshold: Severity | str) -> DigestDraft | None:
     """New findings at or above ``threshold``, right after a check; None when there are none.
 
-    Baseline findings (known before the repo was introduced) are never alerts.
+    Baseline findings first evaluated after the baseline went out are never alerts: they
+    existed before the repo was tracked. Once published, a baseline finding that changes is
+    news like any other.
     """
     if threshold == "off":
         return None
@@ -138,7 +140,7 @@ def build_alert(state: FeedState, threshold: Severity | str) -> DigestDraft | No
     new = [
         f
         for f in _due_in(state, _introduced(state)).new
-        if _rank(f.severity) <= floor and not f.baseline
+        if _rank(f.severity) <= floor and not _late_baseline(f)
     ]
     if not new:
         return None
@@ -160,8 +162,13 @@ def _by_urgency(findings: Iterable[FindingView]) -> list[FindingView]:
     return sorted(findings, key=lambda f: (_rank(f.severity), f.name or "", f.repo, f.key))
 
 
+def _late_baseline(finding: FindingView) -> bool:
+    """Existed before the repo's baseline but was first evaluated after it went out."""
+    return finding.baseline and finding.published_at is None
+
+
 def _label(finding: FindingView) -> str:
-    return f" ({FIRST_EVALUATED})" if finding.baseline else ""
+    return f" ({FIRST_EVALUATED})" if _late_baseline(finding) else ""
 
 
 def _finding_line(finding: FindingView) -> Line:

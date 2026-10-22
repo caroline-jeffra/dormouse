@@ -222,15 +222,16 @@ def test_alert_takes_new_findings_at_the_threshold_but_never_baseline_ones() -> 
         _vuln(APP, "late", Severity.CRITICAL, baseline=True),
         _vuln(NEW, "notyet", Severity.CRITICAL),
         _vuln(APP, "told", Severity.CRITICAL, **PUBLISHED),
+        _vuln(APP, "worse", Severity.CRITICAL, baseline=True, published_at=EARLIER),
     ]
     state = _state([_repo(APP), _repo(NEW, introduced=False)], findings)
     draft = build_alert(state, Severity.CRITICAL)
     assert draft is not None
-    assert draft.title == "work alert: 1 critical across 1 repo"
-    assert draft.finding_ids == [findings[0].id]
+    assert draft.title == "work alert: 2 critical across 1 repo"
+    assert draft.finding_ids == [findings[0].id, findings[5].id]
     high = build_alert(state, Severity.HIGH)
     assert high is not None
-    assert high.finding_ids == [findings[0].id, findings[1].id]
+    assert high.finding_ids == [findings[0].id, findings[1].id, findings[5].id]
     assert build_alert(state, "off") is None
     assert build_alert(_state([_repo(APP)], [findings[1]]), Severity.CRITICAL) is None
 
