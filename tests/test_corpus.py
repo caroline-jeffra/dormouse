@@ -55,6 +55,8 @@ def test_registered_parsers_handle_real_manifests(
 ) -> None:
     scanned = manifests = usages = empty_manifests = 0
     failures: list[str] = []
+    manifests_by_kind: dict[str, int] = {}
+    usages_by_kind: dict[str, int] = {}
     for index, path in enumerate(corpus_repos):
         repo = GitRepo(path)
         try:
@@ -83,10 +85,12 @@ def test_registered_parsers_handle_real_manifests(
         for usage in snap.usages:
             per_manifest[usage.manifest_path] = per_manifest.get(usage.manifest_path, 0) + 1
         for manifest_path, count in per_manifest.items():
+            kind = next(m.kind for m in snap.manifests if m.path == manifest_path)
+            manifests_by_kind[kind] = manifests_by_kind.get(kind, 0) + 1
+            usages_by_kind[kind] = usages_by_kind.get(kind, 0) + count
             if count == 0:
+                # A manifest may legitimately declare nothing (e.g. a theme's composer.json).
                 empty_manifests += 1
-                kind = next(m.kind for m in snap.manifests if m.path == manifest_path)
-                failures.append(f"repo #{index}: empty manifest of kind {kind}")
         try:
             assert_parser_contract(
                 ParseResult(manifests=snap.manifests, usages=snap.usages, warnings=snap.warnings)
@@ -99,4 +103,7 @@ def test_registered_parsers_handle_real_manifests(
             f"\ncorpus: parsers={len(PARSERS)} repos={len(corpus_repos)} scanned={scanned} "
             f"manifests={manifests} usages={usages} empty_manifests={empty_manifests}"
         )
+    for kind, count in manifests_by_kind.items():
+        if count and not usages_by_kind[kind]:
+            failures.append(f"kind {kind}: {count} manifests but no usages at all")
     assert not failures, "\n".join(failures)

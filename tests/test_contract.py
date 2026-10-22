@@ -80,4 +80,4 @@ def test_unknown_extra_fields_are_ignored_on_read() -> None:
 
 def test_usage_key_identifies_one_usage() -> None:
     usage = _snapshot().usages[0]
-    assert usage.key == ("Packagist", "acme/widgets", "composer.json", "dev", "package")
+    assert usage.key == ("Packagist", "acme/widgets", "composer.json", "dev", "package", "")

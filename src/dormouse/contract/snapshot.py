@@ -132,9 +132,20 @@ class Usage(_Model):
     digest: str | None = None
 
     @property
-    def key(self) -> tuple[str, str, str, str, str]:
-        """The identity of a usage: one per ``(ecosystem, name, manifest, scope, kind)``."""
-        return (self.ecosystem, self.name, self.manifest_path, str(self.scope), str(self.kind))
+    def key(self) -> tuple[str, str, str, str, str, str]:
+        """The identity of a usage: one per ``(ecosystem, name, manifest, scope, kind, role)``.
+
+        ``role`` is part of the key so a runtime constraint (``require.php``) and a concrete
+        platform pin (``config.platform.php``) in one manifest do not collide.
+        """
+        return (
+            self.ecosystem,
+            self.name,
+            self.manifest_path,
+            str(self.scope),
+            str(self.kind),
+            str(self.role or ""),
+        )
 
 
 class Snapshot(_Model):
