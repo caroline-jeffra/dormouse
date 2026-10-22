@@ -1,0 +1,285 @@
+"""Command line interface: a thin layer over ``dormouse.services``."""
+
+import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib.metadata import version as _pkg_version
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from sqlalchemy import Engine
+
+from dormouse.config import Settings, load_settings
+from dormouse.contract.snapshot import Scope, Usage
+from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
+from dormouse.db.engine import open_engine
+from dormouse.gitio import GitTooOldError
+from dormouse.services import InventoryEntry, db_path, inventory, scan_tracked
+from dormouse.services import discover as discover_repos
+
+TRUST_WARNING = (
+    "warning: only track repos you trust. Scans read their committed manifests and git "
+    "objects, and a hostile repo can make a scan very slow or exhaust memory."
+)
+
+app = typer.Typer(no_args_is_help=True, add_completion=False)
+repos_app = typer.Typer(no_args_is_help=True, help="Discover, list and track repos.")
+categories_app = typer.Typer(no_args_is_help=True, help="Repo categories.")
+app.add_typer(repos_app, name="repos")
+app.add_typer(categories_app, name="categories")
+
+
+@dataclass
+class Runtime:
+    """Settings and database, opened on first use so ``--help`` stays fast and side-effect free."""
+
+    config_path: Path | None
+    _settings: Settings | None = None
+    _engine: Engine | None = None
+
+    @property
+    def settings(self) -> Settings:
+        if self._settings is None:
+            try:
+                self._settings = load_settings(self.config_path)
+            except FileNotFoundError as exc:
+                typer.echo(f"error: config file not found: {exc}", err=True)
+                raise typer.Exit(2) from exc
+        return self._settings
+
+    @property
+    def engine(self) -> Engine:
+        if self._engine is None:
+            self._engine = open_engine(db_path(self.settings))
+        return self._engine
+
+
+def runtime(ctx: typer.Context) -> Runtime:
+    obj = ctx.obj
+    assert isinstance(obj, Runtime)  # noqa: S101
+    return obj
+
+
+@contextmanager
+def _git_guard() -> Iterator[None]:
+    try:
+        yield
+    except GitTooOldError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(_pkg_version("dormouse"))
+        raise typer.Exit
+
+
+@app.callback()
+def main(
+    ctx: typer.Context,
+    *,
+    config: Annotated[
+        Path | None, typer.Option("--config", help="Path to a dormouse YAML config file.")
+    ] = None,
+    show_version: Annotated[
+        bool, typer.Option("--version", callback=_version_callback, is_eager=True)
+    ] = False,
+) -> None:
+    """Dormouse: dependency inventory for dormant repos."""
+    del show_version
+    ctx.obj = Runtime(config_path=config)
+
+
+def _status(repo: RepoSummary) -> str:
+    if repo.missing:
+        return "missing"
+    return "tracked" if repo.tracked else "untracked"
+
+
+def _print_repos(repos: list[RepoSummary]) -> None:
+    if not repos:
+        typer.echo("(no repos)")
+        return
+    for repo in repos:
+        typer.echo(f"{repo.identity}\t{_status(repo)}\t{repo.category or '-'}\t{repo.path or '-'}")
+
+
+@repos_app.command("discover")
+def repos_discover(ctx: typer.Context, host_path: str) -> None:
+    """Find git repos under HOST_PATH and add them to the catalog (untracked)."""
+    rt = runtime(ctx)
+    root = os.path.abspath(Path(host_path).expanduser())  # noqa: PTH100
+    with _git_guard():
+        result = discover_repos(root, settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
+    typer.echo(f"found {len(result.repos)} repos under {root}")
+    for identity in result.duplicate_identities:
+        typer.echo(f"warning: {identity} has several checkouts; the freshest is scanned", err=True)
+    for warning in result.warnings:
+        typer.echo(f"warning [{warning.code}] {warning.path}: {warning.message}", err=True)
+    for path, error in result.failed:
+        typer.echo(f"failed: {path}: {error}", err=True)
+    _print_repos(result.repos)
+
+
+@repos_app.command("list")
+def repos_list(
+    ctx: typer.Context,
+    *,
+    tracked: Annotated[bool, typer.Option("--tracked", help="Only tracked repos.")] = False,
+    untracked: Annotated[bool, typer.Option("--untracked", help="Only untracked repos.")] = False,
+) -> None:
+    """List repos in the catalog."""
+    if tracked and untracked:
+        typer.echo("error: choose --tracked or --untracked, not both", err=True)
+        raise typer.Exit(2)
+    flag = True if tracked else (False if untracked else None)
+    _print_repos(Catalog(runtime(ctx).engine).list_repos(tracked=flag))
+
+
+def _resolve_ref(catalog: Catalog, ref: str) -> str:
+    candidates = [ref, os.path.abspath(Path(ref).expanduser())]  # noqa: PTH100
+    for candidate in candidates:
+        try:
+            return catalog.resolve_identity(candidate)
+        except NotFoundError:
+            continue
+    typer.echo(f"error: no repo matches {ref!r}", err=True)
+    raise typer.Exit(1)
+
+
+@repos_app.command("track")
+def repos_track(
+    ctx: typer.Context,
+    ref: str,
+    category: Annotated[str, typer.Option("--category", help="Category name (created if new).")],
+) -> None:
+    """Track a repo (by identity or checkout path) under a category."""
+    catalog = Catalog(runtime(ctx).engine)
+    identity = _resolve_ref(catalog, ref)
+    catalog.track(identity, category=category, now=datetime.now(UTC))
+    typer.echo(TRUST_WARNING, err=True)
+    typer.echo(f"tracking {identity} in {category}")
+
+
+@repos_app.command("untrack")
+def repos_untrack(ctx: typer.Context, ref: str) -> None:
+    """Stop tracking a repo; its history is kept."""
+    catalog = Catalog(runtime(ctx).engine)
+    identity = _resolve_ref(catalog, ref)
+    catalog.untrack(identity)
+    typer.echo(f"untracked {identity}")
+
+
+@categories_app.command("list")
+def categories_list(ctx: typer.Context) -> None:
+    """List categories with their repo counts."""
+    categories = Catalog(runtime(ctx).engine).list_categories()
+    if not categories:
+        typer.echo("(no categories)")
+    for category in categories:
+        typer.echo(f"{category.name}\t{category.repo_count}")
+
+
+@app.command("scan")
+def scan(ctx: typer.Context) -> None:
+    """Scan every tracked repo at its default-branch ref and store the snapshot.
+
+    Only track and scan repos you trust: hostile repo content can make a scan very slow or
+    exhaust memory.
+    """
+    rt = runtime(ctx)
+    with _git_guard():
+        report = scan_tracked(settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
+    typer.echo(
+        f"scanned {report.scanned} repos ({report.changed} changed), "
+        f"{len(report.missing)} missing, {len(report.failed)} failed"
+    )
+    for identity in report.missing:
+        typer.echo(f"missing: {identity}", err=True)
+    for identity, message in report.failed:
+        typer.echo(f"failed: {identity}: {message}", err=True)
+    if report.failed:
+        raise typer.Exit(1)
+
+
+def _counts(usages: list[Usage]) -> str:
+    packages = [u for u in usages if u.kind == "package"]
+    direct = [u for u in packages if u.direct]
+    dev = sum(1 for u in direct if u.scope == Scope.DEV)
+    return (
+        f"{len(packages)} packages: {len(direct)} direct ({dev} dev), "
+        f"{len(packages) - len(direct)} transitive"
+    )
+
+
+def _usage_line(usage: Usage) -> str:
+    if usage.kind == "image":
+        label = usage.raw if usage.unresolved else f"{usage.name}:{usage.tag or '-'}"
+        return f"  image {label}"
+    if usage.kind == "runtime":
+        shown = usage.version or usage.constraint or usage.raw or "?"
+        return f"  runtime {usage.name} {shown} ({usage.role})"
+    shown = usage.version or "-"
+    constraint = f" [{usage.constraint}]" if usage.constraint else ""
+    flags = "" if usage.scope == Scope.RUNTIME else f" ({usage.scope})"
+    return f"  {usage.ecosystem} {usage.name} {shown}{constraint}{flags}"
+
+
+def _print_snapshot(entry: InventoryEntry, *, show_all: bool) -> None:
+    repo, snap = entry.repo, entry.snapshot
+    typer.echo(f"== {repo.identity} [{repo.category or '-'}]")
+    if snap is None:
+        typer.echo("  (not scanned yet)")
+        return
+    typer.echo(
+        f"  ref {snap.repo.ref_name} ({snap.repo.ref_rung}) @ {snap.sha[:10]}, "
+        f"last commit {snap.last_commit_at:%Y-%m-%d}, scanned {snap.scanned_at:%Y-%m-%d}"
+    )
+    typer.echo(f"  {_counts(snap.usages)}")
+    for manifest in snap.manifests:
+        usages = [u for u in snap.usages if u.manifest_path == manifest.path]
+        lock = f", lock {manifest.lockfile_path}" if manifest.lockfile_path else ""
+        typer.echo(f"- {manifest.path} ({manifest.kind}{lock}): {_counts(usages)}")
+        for usage in usages:
+            if show_all or usage.direct:
+                typer.echo(_usage_line(usage))
+    for warning in snap.warnings:
+        typer.echo(f"  warning [{warning.code}] {warning.path or '-'}: {warning.message}")
+
+
+def _inventory_json(entries: list[InventoryEntry]) -> str:
+    payload = [
+        {
+            "identity": e.repo.identity,
+            "category": e.repo.category,
+            "snapshot": json.loads(e.snapshot.model_dump_json()) if e.snapshot else None,
+        }
+        for e in entries
+    ]
+    return json.dumps(payload, indent=2)
+
+
+@app.command("inventory")
+def inventory_command(
+    ctx: typer.Context,
+    *,
+    repo: Annotated[str | None, typer.Option("--repo", help="One repo (identity or path).")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+    show_all: Annotated[bool, typer.Option("--all", help="Include transitive packages.")] = False,
+) -> None:
+    """Show what the tracked repos contain, from the latest stored snapshots."""
+    rt = runtime(ctx)
+    identity = _resolve_ref(Catalog(rt.engine), repo) if repo else None
+    entries = inventory(rt.engine, identity=identity)
+    if as_json:
+        typer.echo(_inventory_json(entries))
+        return
+    if not entries:
+        typer.echo("(no tracked repos)")
+    for entry in entries:
+        _print_snapshot(entry, show_all=show_all)

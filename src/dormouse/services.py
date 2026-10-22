@@ -1,0 +1,144 @@
+"""Use cases shared by the CLI and, from M3, the HTTP API."""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy import Engine
+
+from dormouse.config import Settings
+from dormouse.contract.snapshot import Snapshot, SnapshotWarning
+from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
+from dormouse.db.snapshots import SnapshotStore
+from dormouse.gitio import require_git_version
+from dormouse.parallel import Failed, map_isolated
+from dormouse.sources.base import RepoSource
+from dormouse.sources.local import LocalMountSource
+
+
+def db_path(settings: Settings) -> Path:
+    return settings.data_dir / "dormouse.db"
+
+
+def _source(settings: Settings, source: RepoSource | None) -> RepoSource:
+    return source or LocalMountSource(
+        settings.mounts,
+        settings.exclude_dirs,
+        limits=settings.limits,
+        workers=settings.scan_workers,
+    )
+
+
+@dataclass
+class DiscoverResult:
+    repos: list[RepoSummary]
+    duplicate_identities: list[str] = field(default_factory=list)
+    failed: list[tuple[str, str]] = field(default_factory=list)
+    warnings: list[SnapshotWarning] = field(default_factory=list)
+
+
+def discover(
+    host_path: str,
+    *,
+    settings: Settings,
+    engine: Engine,
+    source: RepoSource | None = None,
+    now: datetime | None = None,
+) -> DiscoverResult:
+    """Find repos under ``host_path`` and record them in the catalog."""
+    require_git_version()
+    now = now or datetime.now(UTC)
+    discovery = _source(settings, source).discover(host_path)
+    found = discovery.repos
+    catalog = Catalog(engine)
+    warnings = catalog.record_discovery(
+        host_path,
+        [FoundRepo(f.identity, f.name, f.remote_url, f.host_path, f.last_fetch_at) for f in found],
+        now=now,
+        unreadable=[f.host_path for f in discovery.failed],
+    )
+    identities = {f.identity for f in found}
+    counts = {i: sum(1 for f in found if f.identity == i) for i in identities}
+    return DiscoverResult(
+        repos=[r for r in catalog.list_repos() if r.identity in identities],
+        duplicate_identities=sorted(i for i, n in counts.items() if n > 1),
+        failed=[(f.host_path, f.error) for f in discovery.failed],
+        warnings=warnings,
+    )
+
+
+@dataclass
+class ScanReport:
+    scanned: int = 0
+    changed: int = 0
+    missing: list[str] = field(default_factory=list)
+    failed: list[tuple[str, str]] = field(default_factory=list)
+
+
+def scan_tracked(
+    *,
+    settings: Settings,
+    engine: Engine,
+    source: RepoSource | None = None,
+    now: datetime | None = None,
+) -> ScanReport:
+    """Scan every tracked repo; one repo's failure never stops the others."""
+    require_git_version()
+    now = now or datetime.now(UTC)
+    src = _source(settings, source)
+    catalog = Catalog(engine)
+    store = SnapshotStore(engine)
+    report = ScanReport()
+    to_scan: list[tuple[RepoSummary, str]] = []
+    for repo in catalog.list_repos(tracked=True):
+        if repo.path is None:
+            report.missing.append(repo.identity)
+        elif not src.exists(repo.path):
+            catalog.mark_missing(repo.path)
+            report.missing.append(repo.identity)
+        else:
+            to_scan.append((repo, repo.path))
+
+    # Git and parsing run on worker threads; every database write below stays on this one.
+    outcomes = map_isolated(
+        lambda item: src.scan(item[1], identity=item[0].identity, now=now),
+        to_scan,
+        workers=settings.scan_workers,
+    )
+    for (repo, _), outcome in zip(to_scan, outcomes, strict=True):
+        try:
+            if isinstance(outcome, Failed):
+                raise outcome.error
+            live = [loc for loc in repo.locations if not loc.missing]
+            if len(live) > 1:
+                outcome.warnings.append(
+                    SnapshotWarning(
+                        code="duplicate-checkout",
+                        message=f"{len(live) - 1} other checkout(s) of this repo exist",
+                    )
+                )
+            result = store.save(outcome, now=now)
+        except Exception as exc:
+            report.failed.append((repo.identity, f"{type(exc).__name__}: {exc}"))
+        else:
+            report.scanned += 1
+            report.changed += int(result.changed)
+    return report
+
+
+@dataclass
+class InventoryEntry:
+    repo: RepoSummary
+    snapshot: Snapshot | None
+
+
+def inventory(engine: Engine, *, identity: str | None = None) -> list[InventoryEntry]:
+    """The latest snapshot of every tracked repo (or of one repo, tracked or not)."""
+    store = SnapshotStore(engine)
+    repos = Catalog(engine).list_repos()
+    chosen = (
+        [r for r in repos if r.identity == identity]
+        if identity
+        else [r for r in repos if r.tracked]
+    )
+    return [InventoryEntry(repo=r, snapshot=store.latest(r.identity)) for r in chosen]

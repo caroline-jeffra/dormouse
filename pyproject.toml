@@ -1,0 +1,56 @@
+[project]
+name = "dormouse"
+version = "0.1.0"
+description = "Watches the dependencies of dormant repos."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "typer",
+    "pydantic",
+    "pydantic-settings",
+    "pyyaml",
+    "sqlalchemy",
+    "alembic",
+    "packaging",
+]
+
+[project.scripts]
+dormouse = "dormouse.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.8,<1"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+    "mypy",
+    "types-pyyaml",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PT", "PTH", "RUF", "S", "N", "A", "TC", "PL", "T20", "PGH004", "RUF100"]
+ignore = ["PLR2004"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S607"]
+"src/dormouse/gitio.py" = ["S603", "S607"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+enable_error_code = ["ignore-without-code"]
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers --strict-config"
+xfail_strict = true
+filterwarnings = ["error"]
+testpaths = ["tests"]
+markers = ["corpus: reads real repos via DORMOUSE_CORPUS (local only)"]
