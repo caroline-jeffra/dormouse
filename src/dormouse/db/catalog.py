@@ -8,6 +8,7 @@ from pathlib import PurePath
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
+from dormouse.contract.snapshot import SnapshotWarning
 from dormouse.db.models import CategoryRow, LocationRow, RepoRow, ScanDirRow
 
 
@@ -85,12 +86,18 @@ class Catalog:
         *,
         now: datetime,
         unreadable: Collection[str] = (),
-    ) -> None:
+    ) -> list[SnapshotWarning]:
         """Upsert repos and locations seen under ``scan_dir`` and mark vanished ones missing.
 
         ``unreadable`` paths were found but could not be read; they are still there, so their
         known locations are left untouched rather than marked missing.
+
+        When a known checkout now reports a different identity (its remote was renamed or
+        moved), the repo is re-keyed in place if that checkout was its only live one and the
+        new identity is not already a repo; otherwise the two stay separate. Either way an
+        ``identity-changed`` warning is returned.
         """
+        warnings: list[SnapshotWarning] = []
         with Session(self._engine) as session, session.begin():
             directory = session.scalar(select(ScanDirRow).where(ScanDirRow.host_path == scan_dir))
             if directory is None:
@@ -98,6 +105,7 @@ class Catalog:
                 session.add(directory)
                 session.flush()
             seen_paths = set(unreadable)
+            self._handle_identity_changes(session, found, warnings)
             for item in found:
                 seen_paths.add(item.host_path)
                 repo = session.scalar(select(RepoRow).where(RepoRow.identity == item.identity))
@@ -128,6 +136,58 @@ class Catalog:
             for location in session.scalars(select(LocationRow)):
                 if _within(location.host_path, scan_dir) and location.host_path not in seen_paths:
                     location.missing = True
+        return warnings
+
+    @staticmethod
+    def _handle_identity_changes(
+        session: Session, found: list[FoundRepo], warnings: list[SnapshotWarning]
+    ) -> None:
+        """Re-key repos whose only live checkouts all report one new, unclaimed identity."""
+        changed: dict[int, list[FoundRepo]] = {}
+        repos: dict[int, RepoRow] = {}
+        for item in found:
+            location = session.scalar(
+                select(LocationRow).where(LocationRow.host_path == item.host_path)
+            )
+            repo = session.get(RepoRow, location.repo_id) if location else None
+            if repo is not None and repo.identity != item.identity:
+                changed.setdefault(repo.id, []).append(item)
+                repos[repo.id] = repo
+        for repo_id, items in changed.items():
+            repo = repos[repo_id]
+            old = repo.identity
+            new_identities = {i.identity for i in items}
+            moving = {i.host_path for i in items}
+            live = {
+                loc.host_path
+                for loc in session.scalars(
+                    select(LocationRow).where(LocationRow.repo_id == repo_id)
+                )
+                if not loc.missing
+            }
+            new = next(iter(new_identities)) if len(new_identities) == 1 else None
+            taken = (
+                new is not None
+                and session.scalar(select(RepoRow.id).where(RepoRow.identity == new)) is not None
+            )
+            rekey = new is not None and not taken and live <= moving
+            if rekey:
+                repo.identity = str(new)
+                session.flush()
+            for item in items:
+                if rekey:
+                    outcome = "re-keyed in place, category, tracking and history kept"
+                elif session.scalar(select(RepoRow.id).where(RepoRow.identity == item.identity)):
+                    outcome = f"{item.identity} is already a separate repo, kept separate"
+                else:
+                    outcome = f"{old} has other live checkouts, kept separate"
+                warnings.append(
+                    SnapshotWarning(
+                        code="identity-changed",
+                        path=item.host_path,
+                        message=f"identity changed from {old} to {item.identity}: {outcome}",
+                    )
+                )
 
     def mark_missing(self, host_path: str) -> None:
         with Session(self._engine) as session, session.begin():

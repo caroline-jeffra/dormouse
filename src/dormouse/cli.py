@@ -114,6 +114,8 @@ def repos_discover(ctx: typer.Context, host_path: str) -> None:
     typer.echo(f"found {len(result.repos)} repos under {root}")
     for identity in result.duplicate_identities:
         typer.echo(f"warning: {identity} has several checkouts; the freshest is scanned", err=True)
+    for warning in result.warnings:
+        typer.echo(f"warning [{warning.code}] {warning.path}: {warning.message}", err=True)
     for path, error in result.failed:
         typer.echo(f"failed: {path}: {error}", err=True)
     _print_repos(result.repos)

@@ -353,3 +353,21 @@ def test_the_database_is_only_touched_from_the_calling_thread(
     assert set(db_threads) == {main}
     assert main not in scan_threads
     assert len(scan_threads) > 1
+
+
+def test_a_renamed_remote_is_rekeyed_and_reported_by_discover(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    repo = _add_repo(root, init_repo, "a", {"composer.json": COMPOSER})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    old = "gitlab.example.com/example-org/a"
+    Catalog(engine).track(old, category="active", now=T0)
+    git(repo, "remote", "set-url", "origin", "git@gitlab.example.com:example-org/renamed.git")
+
+    result = discover(str(root), settings=settings, engine=engine, now=T0 + timedelta(days=1))
+
+    new = "gitlab.example.com/example-org/renamed"
+    assert [(r.identity, r.category, r.tracked) for r in result.repos] == [(new, "active", True)]
+    assert [w.code for w in result.warnings] == ["identity-changed"]
+    assert [r.identity for r in Catalog(engine).list_repos()] == [new]

@@ -261,3 +261,17 @@ def test_scan_exits_1_and_reports_a_repo_whose_object_is_missing(code_root: Path
     assert result.exit_code == 1
     assert "1 failed" in result.stdout
     assert "failed: gitlab.example.com/example-org/alpha" in result.output
+
+
+def test_discover_prints_an_identity_changed_warning(code_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(code_root)])
+    runner.invoke(
+        app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "keep"]
+    )
+    remote = "git@gitlab.example.com:example-org/z.git"
+    git(code_root / "alpha", "remote", "set-url", "origin", remote)
+    result = runner.invoke(app, ["repos", "discover", str(code_root)])
+    assert result.exit_code == 0, result.output
+    assert "warning [identity-changed]" in result.output
+    listing = runner.invoke(app, ["repos", "list", "--tracked"]).stdout
+    assert "gitlab.example.com/example-org/z\ttracked\tkeep" in listing

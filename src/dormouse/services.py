@@ -34,6 +34,7 @@ class DiscoverResult:
     repos: list[RepoSummary]
     duplicate_identities: list[str] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
+    warnings: list[SnapshotWarning] = field(default_factory=list)
 
 
 def discover(
@@ -50,7 +51,7 @@ def discover(
     discovery = _source(settings, source).discover(host_path)
     found = discovery.repos
     catalog = Catalog(engine)
-    catalog.record_discovery(
+    warnings = catalog.record_discovery(
         host_path,
         [FoundRepo(f.identity, f.name, f.remote_url, f.host_path, f.last_fetch_at) for f in found],
         now=now,
@@ -62,6 +63,7 @@ def discover(
         repos=[r for r in catalog.list_repos() if r.identity in identities],
         duplicate_identities=sorted(i for i, n in counts.items() if n > 1),
         failed=[(f.host_path, f.error) for f in discovery.failed],
+        warnings=warnings,
     )
 
 
