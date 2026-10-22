@@ -49,6 +49,10 @@ class RepoSummary:
     first_seen_at: datetime
     last_scanned_at: datetime | None
     category_slug: str | None = None
+    findings_checked_at: datetime | None = None
+    """When findings were last diffed; None before the repo's first (baseline) check."""
+    introduced_at: datetime | None = None
+    """When its baseline digest was published; None until then."""
 
 
 @dataclass(frozen=True)
@@ -278,6 +282,8 @@ class Catalog:
                         first_seen_at=repo.first_seen_at,
                         last_scanned_at=repo.last_scanned_at,
                         category_slug=category.slug if category else None,
+                        findings_checked_at=repo.findings_checked_at,
+                        introduced_at=repo.introduced_at,
                     )
                 )
             return summaries
