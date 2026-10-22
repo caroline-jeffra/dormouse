@@ -1,0 +1,22 @@
+# docker compose up -d   then subscribe to http://localhost:8080/feed.xml
+# Only track repos you trust: see the README.
+services:
+  dormouse:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # never expose it beyond this machine: there is no login
+    volumes:
+      - ${HOME}/code:/host/code:ro             # repos are read, never written
+      - ./dormouse.yml:/config/dormouse.yml:ro  # must be readable by uid 10001 (0644)
+      - dormouse-data:/data                     # SQLite DB and HTTP cache
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    stop_grace_period: 30s
+volumes:
+  dormouse-data:
