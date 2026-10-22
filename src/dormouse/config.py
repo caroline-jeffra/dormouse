@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from croniter import croniter
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -18,7 +21,10 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+from dormouse.check.models import Severity
+from dormouse.notify.kinds import DigestKind
 from dormouse.policy import Policy
+from dormouse.urls import safe_url
 
 DEFAULT_EXCLUDE_DIRS = [
     "node_modules",
@@ -70,6 +76,80 @@ class Mount(BaseModel):
     container_path: Path
 
 
+class _Block(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+def _cron(value: str) -> str:
+    # Five fields only: croniter also accepts a seconds field and @-shortcuts, which would
+    # make the same expression mean different things to different readers.
+    if len(value.split()) != 5 or not croniter.is_valid(value):
+        raise ValueError(f"not a five-field cron expression: {value!r}")
+    return value
+
+
+class Schedule(_Block):
+    """When checks and digests run. Digest timing is per category from M4; this is the default."""
+
+    timezone: str = "UTC"
+    check: str = "0 */6 * * *"
+    digest: str = "0 8 * * 1"
+    immediate_min_severity: Severity | Literal["off"] = Severity.CRITICAL
+    """Findings at or above this are published as an alert right after the check."""
+    publish_empty: bool = False
+    downtime_hours: int = Field(default=48, gt=0)
+    """With no successful check for this long, the next success publishes a downtime notice."""
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown timezone: {value!r}") from exc
+        return value
+
+    @field_validator("check", "digest")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        return _cron(value)
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+
+class Server(_Block):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8080, ge=1, le=65535)
+    base_url: str = "http://localhost:8080"
+    """Where feed readers reach Dormouse; used for links inside the feeds."""
+    allowed_hosts: list[str] = Field(
+        default_factory=lambda: ["localhost", "127.0.0.1", "[::1]"], min_length=1
+    )
+    """Host header values accepted (any port); everything else is refused (DNS rebinding)."""
+
+    @field_validator("base_url")
+    @classmethod
+    def _safe_base_url(cls, value: str) -> str:
+        if safe_url(value) is None:
+            raise ValueError("base_url must be a plain http(s) URL")
+        return value.rstrip("/")
+
+
+class FeedChannel(_Block):
+    """The Atom feed (a pull channel). Filters narrow which digests it carries."""
+
+    type: Literal["feed"]
+    categories: list[str] | None = None
+    kinds: list[DigestKind] | None = None
+    min_severity: Severity | None = None
+
+
+def _default_channels() -> list[FeedChannel]:
+    return [FeedChannel(type="feed")]
+
+
 def _default_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "dormouse"
 
@@ -95,6 +175,10 @@ class Settings(BaseSettings):
     check_user_agent: str = Field(default_factory=_default_user_agent, min_length=1)
     # What gets reported: activity mode, CVE thresholds, bump reporting, ignore rules.
     policy: Policy = Policy()
+    schedule: Schedule = Schedule()
+    server: Server = Server()
+    # Where digests go. Only the Atom feed exists in v1; push channels join this list later.
+    channels: list[FeedChannel] = Field(default_factory=_default_channels)
 
     @property
     def limits(self) -> Limits:
