@@ -252,3 +252,10 @@ def test_invalid_toml_and_requirement_lines_warn() -> None:
         "invalid-toml",
         "unparsable-requirement",
     ]
+
+
+def test_credentials_in_a_direct_reference_never_reach_the_usage() -> None:
+    line = "pkg @ git+https://deploy:FAKE-TOKEN@gitlab.example.com/example-org/pkg.git@v1\n"
+    [usage] = _parse({"requirements.txt": line}).usages
+    assert usage.origin == "git+https://gitlab.example.com/example-org/pkg.git@v1"
+    assert "FAKE-TOKEN" not in usage.model_dump_json()

@@ -1,3 +1,5 @@
+from time import perf_counter
+
 from dormouse.contract.snapshot import Usage
 from dormouse.ingest.parsers.base import ParseResult
 from dormouse.ingest.parsers.gitlab_ci import GitlabCiParser
@@ -108,3 +110,40 @@ def test_reserved_keys_and_non_job_values_do_not_crash() -> None:
 
 def test_invalid_yaml_warns() -> None:
     assert [w.code for w in _parse("job: [unclosed\n").warnings] == ["invalid-yaml"]
+
+
+def _merge_bomb(levels: int, width: int = 10) -> str:
+    lines = [".a0: &a0 {k: v}"]
+    for i in range(1, levels + 1):
+        refs = ", ".join(f"*a{i - 1}" for _ in range(width))
+        lines.append(f".a{i}: &a{i} {{<<: [{refs}], k{i}: v}}")
+    return "\n".join(lines) + "\njob:\n  image: alpine\n"
+
+
+def test_merge_key_bomb_is_refused_quickly() -> None:
+    start = perf_counter()
+    result = _parse(_merge_bomb(9))
+    assert perf_counter() - start < 1.0
+    assert [w.code for w in result.warnings] == ["yaml-too-complex"]
+    assert result.usages == []
+
+
+def test_anchors_merges_and_references_still_parse() -> None:
+    result = _parse(
+        """
+.base: &base
+  image: node:20
+  tags: [docker]
+.svc: &svc
+  services: [postgres:16]
+build:
+  <<: [*base, *svc]
+  script: [make]
+test:
+  <<: *base
+  image: python:3.12
+  script: !reference [build, script]
+"""
+    )
+    assert result.warnings == []
+    assert set(_repos(result)) == {"node", "postgres", "python"}

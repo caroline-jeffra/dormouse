@@ -19,6 +19,7 @@ from dormouse.contract.snapshot import (
     SnapshotWarning,
     Usage,
 )
+from dormouse.ingest.parsers._yaml import YamlTooComplexError, load_yaml, too_complex_warning
 from dormouse.ingest.parsers.base import ParseResult, basename, matches_any
 
 RUNTIME_IMAGES = {"php", "node", "python"}
@@ -219,7 +220,10 @@ class DockerParser:
 
     def _compose(self, path: str, data: bytes, result: ParseResult) -> None:
         try:
-            doc = yaml.safe_load(data)
+            doc = load_yaml(data)
+        except YamlTooComplexError:
+            result.warnings.append(too_complex_warning(path))
+            return
         except yaml.YAMLError:
             result.warnings.append(
                 SnapshotWarning(code="invalid-yaml", path=path, message="not valid YAML")

@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from dormouse.cli import app
+from dormouse.gitio import GitError, GitRepo
 from tests.conftest import commit_files, fake_origin, git
 
 MakeRepo = Callable[..., Path]
@@ -189,3 +190,58 @@ def test_scan_exits_nonzero_when_a_repo_fails(tmp_path: Path, init_repo: MakeRep
     result = runner.invoke(app, ["scan"])
     assert result.exit_code == 1
     assert "failed: gitlab.example.com/example-org/empty" in result.output
+
+
+def test_discover_reports_an_unreadable_repo_on_stderr_and_keeps_going(
+    code_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = GitRepo.remote_url
+
+    def failing(self: GitRepo) -> str | None:
+        if self.path.name == "beta":
+            raise GitError("boom")
+        return real(self)
+
+    monkeypatch.setattr(GitRepo, "remote_url", failing)
+    result = runner.invoke(app, ["repos", "discover", str(code_root)])
+    assert result.exit_code == 0, result.output
+    assert "found 1 repos" in result.stdout
+    assert f"failed: {code_root / 'beta'}: GitError: boom" in result.stderr
+
+
+def test_credentials_never_reach_the_inventory(tmp_path: Path, init_repo: MakeRepo) -> None:
+    root = tmp_path / "code"
+    root.mkdir()
+    repo = init_repo("alpha")
+    lock = {
+        "packages": [
+            {
+                "name": "acme/widgets",
+                "version": "1.0.0",
+                "source": {
+                    "type": "git",
+                    "url": "https://ci:FAKE-LOCK-TOKEN@gitlab.example.com/example-org/w.git",
+                },
+            }
+        ]
+    }
+    commit_files(repo, {"composer.json": COMPOSER, "composer.lock": json.dumps(lock)})
+    fake_origin(repo, url="https://oauth2:FAKE-REMOTE-TOKEN@gitlab.example.com/example-org/alpha")
+    repo.rename(root / "alpha")
+    runner.invoke(app, ["repos", "discover", str(root)])
+    runner.invoke(
+        app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "x"]
+    )
+    assert runner.invoke(app, ["scan"]).exit_code == 0
+
+    out = runner.invoke(app, ["inventory", "--json"]).stdout
+    listing = runner.invoke(app, ["repos", "list"]).stdout
+    data = json.loads(out)
+    assert data[0]["snapshot"]["repo"]["remote_url"] == (
+        "https://gitlab.example.com/example-org/alpha"
+    )
+    widgets = next(u for u in data[0]["snapshot"]["usages"] if u["name"] == "acme/widgets")
+    assert widgets["origin"] == "https://gitlab.example.com/example-org/w.git"
+    for text in (out, listing):
+        assert "FAKE-LOCK-TOKEN" not in text
+        assert "FAKE-REMOTE-TOKEN" not in text

@@ -8,7 +8,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from dormouse.contract.identity import redact_embedded_urls, redact_url
 
 SCHEMA_VERSION = 1
 
@@ -89,6 +91,11 @@ class RepoInfo(_Model):
     ref_name: str
     ref_rung: RefRung
 
+    @field_validator("remote_url")
+    @classmethod
+    def _no_credentials(cls, value: str | None) -> str | None:
+        return redact_url(value) if value is not None else None
+
 
 class Manifest(_Model):
     path: str
@@ -130,6 +137,17 @@ class Usage(_Model):
     repository: str | None = None
     tag: str | None = None
     digest: str | None = None
+
+    @field_validator("origin")
+    @classmethod
+    def _no_credentials_in_origin(cls, value: str | None) -> str | None:
+        """Origins are often URLs copied from lockfiles; never let their credentials through."""
+        return redact_url(value) if value is not None else None
+
+    @field_validator("constraint", "version_raw", "raw")
+    @classmethod
+    def _no_credentials_in_text(cls, value: str | None) -> str | None:
+        return redact_embedded_urls(value) if value is not None else None
 
     @property
     def key(self) -> tuple[str, str, str, str, str, str, str]:

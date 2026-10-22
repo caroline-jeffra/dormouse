@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from dormouse.contract.identity import redact_url
 from dormouse.contract.snapshot import RefRung, SnapshotWarning
 
 DEFAULT_BRANCHES = ("main", "master", "develop")
@@ -23,7 +24,22 @@ _HARDENING = [
     "core.fsmonitor=false",
     "-c",
     "core.hooksPath=/dev/null",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "gpg.program=false",
+    "-c",
+    "gpg.ssh.program=false",
+    "-c",
+    "gpg.x509.program=false",
+    "-c",
+    "protocol.allow=never",
 ]
+
+
+def _text(raw: bytes) -> str:
+    """Decode git output tolerantly: repo-controlled bytes need not be UTF-8."""
+    return raw.decode("utf-8", errors="replace")
 
 
 class GitError(Exception):
@@ -58,10 +74,14 @@ class GitRepo:
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_OPTIONAL_LOCKS": "0",
             "LC_ALL": "C",
+            # A promisor (partial-clone) repo would otherwise fetch missing objects on demand,
+            # running repo-configured transports (uploadpack, sshCommand) and writing objects.
+            "GIT_NO_LAZY_FETCH": "1",
         }
         try:
             result = subprocess.run(
                 ["git", *_HARDENING, "-C", str(self.path), *args],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 env=env,
                 timeout=TIMEOUT_SECONDS,
@@ -70,7 +90,7 @@ class GitRepo:
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"git {args[0]} timed out in {self.path}") from exc
         if check and result.returncode != 0:
-            raise GitError(f"git {args[0]} failed in {self.path}: {result.stderr.decode().strip()}")
+            raise GitError(f"git {args[0]} failed in {self.path}: {_text(result.stderr).strip()}")
         if not check and result.returncode != 0:
             return b""
         return result.stdout
@@ -78,7 +98,7 @@ class GitRepo:
     def _verify(self, full_ref: str) -> str | None:
         args = ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{full_ref}^{{commit}}"]
         out = self.run(*args, check=False)
-        sha = out.decode().strip()
+        sha = _text(out).strip()
         return sha or None
 
     def resolve_ref(self) -> ResolvedRef:
@@ -86,7 +106,7 @@ class GitRepo:
         sha = self._verify("refs/remotes/origin/HEAD")
         if sha:
             target = self.run("symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
-            return ResolvedRef(target.decode().strip() or "origin/HEAD", RefRung.ORIGIN_HEAD, sha)
+            return ResolvedRef(_text(target).strip() or "origin/HEAD", RefRung.ORIGIN_HEAD, sha)
         for rung, prefix, shown in (
             (RefRung.ORIGIN_BRANCH, "refs/remotes/origin/", "origin/"),
             (RefRung.LOCAL_BRANCH, "refs/heads/", ""),
@@ -114,11 +134,24 @@ class GitRepo:
         raise EmptyRepoError(f"no commits in {self.path}")
 
     def commit_time(self, sha: str) -> datetime:
-        out = self.run("log", "-1", "--format=%ct", sha, "--").decode().strip()
-        return datetime.fromtimestamp(int(out), UTC)
+        """The committer timestamp, parsed from the raw commit object.
+
+        Uses ``cat-file`` rather than porcelain ``log``, which honours repo-local
+        ``log.showSignature`` and would run a repo-configured ``gpg.program``.
+        """
+        raw = self.run("cat-file", "commit", sha)
+        header, _, _ = raw.partition(b"\n\n")
+        for line in header.split(b"\n"):
+            if line.startswith(b"committer "):
+                tokens = line.split()
+                try:
+                    return datetime.fromtimestamp(int(tokens[-2]), UTC)
+                except (IndexError, ValueError, OverflowError, OSError) as exc:
+                    raise GitError(f"unparseable committer line in {sha}") from exc
+        raise GitError(f"commit {sha} has no committer line")
 
     def last_fetch_time(self) -> datetime | None:
-        out = self.run("rev-parse", "--git-path", "FETCH_HEAD", check=False).decode().strip()
+        out = _text(self.run("rev-parse", "--git-path", "FETCH_HEAD", check=False)).strip()
         if not out:
             return None
         fetch_head = self.path / out
@@ -128,13 +161,13 @@ class GitRepo:
             return None
 
     def remote_url(self) -> str | None:
-        """``origin``'s URL, else the only remote's, else None."""
-        origin = self.run("config", "--get", "remote.origin.url", check=False).decode().strip()
+        """``origin``'s URL, else the only remote's, else None; credentials redacted."""
+        origin = _text(self.run("config", "--get", "remote.origin.url", check=False)).strip()
         if origin:
-            return origin
+            return redact_url(origin)
         listing = self.run("config", "--get-regexp", r"^remote\..*\.url$", check=False)
-        urls = [line.split(" ", 1)[1] for line in listing.decode().splitlines() if " " in line]
-        return urls[0] if len(urls) == 1 else None
+        urls = [line.split(" ", 1)[1] for line in _text(listing).splitlines() if " " in line]
+        return redact_url(urls[0]) if len(urls) == 1 else None
 
     def tree(self, sha: str) -> "GitTree":
         return GitTree(self, sha)
@@ -156,7 +189,7 @@ class GitTree:
                 if not entry:
                     continue
                 meta, _, path = entry.partition(b"\t")
-                _mode, kind, blob = meta.decode().split(" ")
+                _mode, kind, blob = _text(meta).split(" ")
                 if kind == "blob":
                     blobs[path.decode("utf-8", "surrogateescape")] = blob
             self._blobs = blobs
@@ -167,7 +200,7 @@ class GitTree:
 
     def read(self, path: str) -> bytes:
         blob = self._entries()[path]
-        size = int(self._repo.run("cat-file", "-s", blob).decode().strip())
+        size = int(_text(self._repo.run("cat-file", "-s", blob)).strip())
         if size > self._repo.max_blob_bytes:
             raise BlobTooLargeError(f"{path} is {size} bytes")
         return self._repo.run("cat-file", "blob", blob)

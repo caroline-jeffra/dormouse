@@ -291,3 +291,17 @@ def test_identical_copies_at_several_nesting_levels_collapse_to_the_shallowest()
     )
     [usage] = result.usages
     assert usage.depth == 0
+
+
+def test_credentials_in_a_resolved_url_never_reach_the_usage() -> None:
+    resolved = "git+https://oauth2:FAKE-TOKEN@gitlab.example.com/example-org/gitdep.git#abc123"
+    result = _parse(
+        {
+            "package-lock.json": _lock(
+                {"node_modules/gitdep": {"version": "1.0.0", "resolved": resolved}}
+            )
+        }
+    )
+    [usage] = result.usages
+    assert usage.origin == "git+https://gitlab.example.com/example-org/gitdep.git#abc123"
+    assert "FAKE-TOKEN" not in usage.model_dump_json()

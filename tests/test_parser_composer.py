@@ -238,3 +238,27 @@ def test_lock_without_manifest_is_still_inventoried() -> None:
     result = _parse({"composer.lock": {"packages": [_locked("acme/a", "1.0.0")]}})
     assert result.manifests[0].path == "composer.lock"
     assert result.usages[0].direct is False
+
+
+def test_credentials_in_source_and_dist_urls_never_reach_the_usage() -> None:
+    packages = [
+        {
+            "name": "acme/vcs",
+            "version": "1.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://gitlab-ci-token:FAKE-TOKEN@gitlab.example.com/example-org/x.git",
+            },
+        },
+        {
+            "name": "acme/path",
+            "version": "dev-main",
+            "dist": {"type": "path", "url": "https://u:FAKE-TOKEN@files.example.com/p.zip"},
+        },
+    ]
+    result = _parse({"composer.lock": {"packages": packages}})
+    usages = _by_name(result)
+    assert usages["acme/vcs"].origin == "https://gitlab.example.com/example-org/x.git"
+    assert usages["acme/path"].origin == "https://files.example.com/p.zip"
+    for usage in result.usages:
+        assert "FAKE-TOKEN" not in usage.model_dump_json()

@@ -1,4 +1,5 @@
 import os
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -6,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from dormouse.contract.snapshot import RefRung
-from dormouse.gitio import BlobTooLargeError, EmptyRepoError, GitRepo
+from dormouse.gitio import BlobTooLargeError, EmptyRepoError, GitError, GitRepo
 from tests.conftest import commit_files, fake_origin, git
 
 MakeRepo = Callable[..., Path]
@@ -131,3 +132,67 @@ def test_dot_git_file_is_supported(init_repo: MakeRepo, tmp_path: Path) -> None:
     (repo / ".git").write_text(f"gitdir: {moved}\n")
     ref = GitRepo(repo).resolve_ref()
     assert GitRepo(repo).tree(ref.sha).read("a.txt") == b"1"
+
+
+def test_commit_time_never_runs_a_repo_configured_signature_program(
+    init_repo: MakeRepo, tmp_path: Path
+) -> None:
+    repo = init_repo()
+    commit_files(repo, {"a.txt": "1"})
+    marker = tmp_path / "pwned"
+    evil = tmp_path / "evil-gpg"
+    evil.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    evil.chmod(0o755)
+    for program in ("gpg.program", "gpg.ssh.program", "gpg.x509.program"):
+        git(repo, "config", program, str(evil))
+    git(repo, "config", "log.showSignature", "true")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    signature = "-----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----"
+    body = (
+        f"tree {tree}\n"
+        "author Test <test@example.com> 1700000000 +0100\n"
+        "committer Test <test@example.com> 1700000000 +0100\n"
+        f"gpgsig {signature}\n"
+        "\n"
+        "signed\n"
+    )
+    signed = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=body,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    git(repo, "update-ref", "refs/heads/main", signed)
+
+    gitrepo = GitRepo(repo)
+    ref = gitrepo.resolve_ref()
+    assert ref.sha == signed
+    assert gitrepo.commit_time(ref.sha) == datetime.fromtimestamp(1_700_000_000, UTC)
+    assert not marker.exists()
+
+
+def test_missing_object_in_a_promisor_repo_never_lazy_fetches(
+    init_repo: MakeRepo, tmp_path: Path
+) -> None:
+    repo = init_repo()
+    sha = commit_files(repo, {"package.json": '{"name": "app"}'})
+    blob = git(repo, "rev-parse", "HEAD:package.json")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    marker = tmp_path / "pwned"
+    evil = tmp_path / "evil-uploadpack"
+    evil.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    evil.chmod(0o755)
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    git(repo, "config", "core.repositoryformatversion", "1")
+    git(repo, "config", "extensions.partialClone", "origin")
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "config", "remote.origin.promisor", "true")
+    git(repo, "config", "remote.origin.uploadpack", str(evil))
+    git(repo, "config", "core.sshCommand", str(evil))
+
+    tree = GitRepo(repo).tree(sha)
+    with pytest.raises(GitError):
+        tree.read("package.json")
+    assert not marker.exists()

@@ -1,4 +1,5 @@
 from fnmatch import fnmatchcase
+from time import perf_counter
 
 import pytest
 
@@ -208,3 +209,30 @@ def test_compose_without_services_is_not_an_error() -> None:
 def test_files_of_other_ecosystems_in_the_shared_map_are_ignored() -> None:
     result = _parse({"composer.lock": "{}", "package.json": "{}", "Dockerfile": "FROM alpine\n"})
     assert [m.path for m in result.manifests] == ["Dockerfile"]
+
+
+def test_compose_merge_key_bomb_is_refused_quickly() -> None:
+    lines = ["x-a0: &a0 {k: v}"]
+    for i in range(1, 10):
+        refs = ", ".join(f"*a{i - 1}" for _ in range(10))
+        lines.append(f"x-a{i}: &a{i} {{<<: [{refs}], k{i}: v}}")
+    lines.append("services:\n  web:\n    image: nginx\n")
+    start = perf_counter()
+    result = _parse({"docker-compose.yml": "\n".join(lines)})
+    assert perf_counter() - start < 1.0
+    assert [w.code for w in result.warnings] == ["yaml-too-complex"]
+    assert result.usages == []
+
+
+def test_compose_anchors_and_merges_still_parse() -> None:
+    result = _parse(
+        {
+            "compose.yaml": (
+                "x-common: &common\n  image: redis:7\n  restart: always\n"
+                "services:\n  cache:\n    <<: *common\n  web:\n    <<: [*common]\n"
+                "    image: nginx:1.27\n"
+            )
+        }
+    )
+    assert result.warnings == []
+    assert sorted(u.repository or "" for u in _images(result)) == ["nginx", "redis"]

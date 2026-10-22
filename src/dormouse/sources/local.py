@@ -11,7 +11,7 @@ from dormouse.contract.identity import local_identity, normalise_remote
 from dormouse.contract.snapshot import Snapshot
 from dormouse.gitio import GitRepo
 from dormouse.ingest import IngestMeta, ingest
-from dormouse.sources.base import DiscoveredRepo
+from dormouse.sources.base import DiscoveredRepo, Discovery, DiscoveryFailure
 
 
 class PathOutsideMountsError(Exception):
@@ -74,23 +74,27 @@ class LocalMountSource:
             )
         return found
 
-    def discover(self, host_path: str) -> list[DiscoveredRepo]:
+    def _describe(self, path: Path, shown: str) -> DiscoveredRepo:
+        repo = GitRepo(path)
+        identity = self._identity(repo, shown)
+        return DiscoveredRepo(
+            identity=identity,
+            name=identity.rsplit("/", 1)[-1] if "/" in identity else path.name,
+            remote_url=repo.remote_url(),
+            host_path=shown,
+            last_fetch_at=repo.last_fetch_time(),
+        )
+
+    def discover(self, host_path: str) -> Discovery:
         root = self.to_container(host_path)
-        repos = []
+        result = Discovery()
         for path in self._find_repos(root):
-            repo = GitRepo(path)
             shown = self.to_host(path)
-            identity = self._identity(repo, shown)
-            repos.append(
-                DiscoveredRepo(
-                    identity=identity,
-                    name=identity.rsplit("/", 1)[-1] if "/" in identity else path.name,
-                    remote_url=repo.remote_url(),
-                    host_path=shown,
-                    last_fetch_at=repo.last_fetch_time(),
-                )
-            )
-        return repos
+            try:
+                result.repos.append(self._describe(path, shown))
+            except Exception as exc:  # scanned repos are untrusted; one must not stop the rest
+                result.failed.append(DiscoveryFailure(shown, f"{type(exc).__name__}: {exc}"))
+        return result
 
     def exists(self, host_path: str) -> bool:
         try:

@@ -1,5 +1,6 @@
 """The catalog: scan directories, repos and their locations, categories, tracking."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePath
@@ -77,15 +78,26 @@ class Catalog:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def record_discovery(self, scan_dir: str, found: list[FoundRepo], *, now: datetime) -> None:
-        """Upsert repos and locations seen under ``scan_dir`` and mark vanished ones missing."""
+    def record_discovery(
+        self,
+        scan_dir: str,
+        found: list[FoundRepo],
+        *,
+        now: datetime,
+        unreadable: Collection[str] = (),
+    ) -> None:
+        """Upsert repos and locations seen under ``scan_dir`` and mark vanished ones missing.
+
+        ``unreadable`` paths were found but could not be read; they are still there, so their
+        known locations are left untouched rather than marked missing.
+        """
         with Session(self._engine) as session, session.begin():
             directory = session.scalar(select(ScanDirRow).where(ScanDirRow.host_path == scan_dir))
             if directory is None:
                 directory = ScanDirRow(host_path=scan_dir, added_at=now)
                 session.add(directory)
                 session.flush()
-            seen_paths = set()
+            seen_paths = set(unreadable)
             for item in found:
                 seen_paths.add(item.host_path)
                 repo = session.scalar(select(RepoRow).where(RepoRow.identity == item.identity))

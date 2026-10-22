@@ -10,6 +10,7 @@ from dormouse.config import Settings
 from dormouse.db.catalog import Catalog
 from dormouse.db.engine import open_engine
 from dormouse.db.snapshots import SnapshotStore
+from dormouse.gitio import GitError, GitRepo
 from dormouse.services import discover, scan_tracked
 from tests.conftest import commit_files, fake_origin, git
 
@@ -139,3 +140,30 @@ def test_duplicate_checkout_warning_is_attached_to_the_snapshot(
     snap = SnapshotStore(engine).latest(identity)
     assert snap is not None
     assert [w.code for w in snap.warnings] == ["duplicate-checkout"]
+
+
+def test_an_unreadable_repo_is_reported_and_its_known_location_not_marked_missing(
+    tmp_path: Path,
+    init_repo: MakeRepo,
+    engine: Engine,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "code"
+    flaky = _add_repo(root, init_repo, "flaky", {"README.md": "x"})
+    _add_repo(root, init_repo, "ok", {"README.md": "x"})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    real = GitRepo.remote_url
+
+    def failing(self: GitRepo) -> str | None:
+        if self.path == flaky:
+            raise GitError("git config timed out")
+        return real(self)
+
+    monkeypatch.setattr(GitRepo, "remote_url", failing)
+    result = discover(str(root), settings=settings, engine=engine, now=T0 + timedelta(days=1))
+
+    assert [r.identity for r in result.repos] == ["gitlab.example.com/example-org/ok"]
+    assert result.failed == [(str(flaky), "GitError: git config timed out")]
+    repos = {r.name: r for r in Catalog(engine).list_repos()}
+    assert repos["flaky"].missing is False

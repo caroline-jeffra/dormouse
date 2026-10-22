@@ -1,6 +1,6 @@
 """The RepoSource seam. M1 has one source (local mounts); gh/glab would be another."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -16,9 +16,23 @@ class DiscoveredRepo:
     last_fetch_at: datetime | None
 
 
+@dataclass(frozen=True)
+class DiscoveryFailure:
+    """A repo that was found but could not be read; it is skipped, not fatal."""
+
+    host_path: str
+    error: str
+
+
+@dataclass
+class Discovery:
+    repos: list[DiscoveredRepo] = field(default_factory=list)
+    failed: list[DiscoveryFailure] = field(default_factory=list)
+
+
 class RepoSource(Protocol):
-    def discover(self, host_path: str) -> list[DiscoveredRepo]:
-        """Find git repos under ``host_path``."""
+    def discover(self, host_path: str) -> Discovery:
+        """Find git repos under ``host_path``; one unreadable repo never aborts the rest."""
         ...
 
     def exists(self, host_path: str) -> bool:

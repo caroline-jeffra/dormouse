@@ -6,14 +6,20 @@ from typing import Any
 import yaml
 
 from dormouse.contract.snapshot import Manifest, SnapshotWarning
+from dormouse.ingest.parsers._yaml import (
+    BoundedLoader,
+    YamlTooComplexError,
+    load_yaml,
+    too_complex_warning,
+)
 from dormouse.ingest.parsers.base import ParseResult, matches_any
 from dormouse.ingest.parsers.docker import expand, image_usages
 
 _NON_JOB_KEYS = {"include", "stages", "variables", "workflow", "default", "cache", "spec"}
 
 
-class _CiLoader(yaml.SafeLoader):
-    """SafeLoader that accepts GitLab's custom tags such as ``!reference``."""
+class _CiLoader(BoundedLoader):
+    """Bounded SafeLoader that accepts GitLab's custom tags such as ``!reference``."""
 
 
 def _reference(loader: yaml.SafeLoader, node: yaml.Node) -> list[Any] | None:
@@ -48,7 +54,10 @@ class GitlabCiParser:
 
     def _file(self, path: str, data: bytes, result: ParseResult) -> None:
         try:
-            doc = yaml.load(data, Loader=_CiLoader)  # noqa: S506  (SafeLoader subclass)
+            doc = load_yaml(data, _CiLoader)
+        except YamlTooComplexError:
+            result.warnings.append(too_complex_warning(path))
+            return
         except yaml.YAMLError:
             result.warnings.append(
                 SnapshotWarning(code="invalid-yaml", path=path, message="not valid YAML")
