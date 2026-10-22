@@ -185,7 +185,7 @@ class Reporter:
 
 def _text_line(line: Line, indent: str) -> list[str]:
     severity = f"{str(line.severity).upper():9}" if line.severity else ""
-    link = f" <{line.link}>" if line.link else ""
+    link = f" <{url}>" if (url := safe_url(line.link)) else ""
     lines = [f"{indent}{severity}{line.text}{link}"]
     for child in line.children:
         lines += _text_line(child, indent + "  ")

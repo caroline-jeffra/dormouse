@@ -1,0 +1,39 @@
+{#- A digest as HTML for feed readers: inline styles only, no classes, no scripts. -#}
+{%- set colours = {"critical": "#8b0000", "high": "#c0392b", "moderate": "#b9770e", "low": "#5d6d7e"} -%}
+{%- macro line(item) -%}
+<li style="margin:2px 0">
+{%- if item.severity -%}
+<span style="display:inline-block;min-width:5.5em;font-weight:bold;color:{{ colours[item.severity] }}">{{ item.severity | upper }}</span>
+{%- endif -%}
+{{ item.text }}
+{%- if item.link | safe_link %} <a href="{{ item.link | safe_link }}" rel="noopener noreferrer">link</a>{% endif -%}
+{%- if item.children -%}
+<ul style="margin:2px 0 2px 1.2em;padding:0;list-style:disc">
+{%- for child in item.children %}{{ line(child) }}{% endfor -%}
+</ul>
+{%- endif -%}
+</li>
+{%- endmacro -%}
+<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.4;color:#1c2833">
+<h1 style="font-size:18px;margin:0 0 12px">{{ draft.title }}</h1>
+{%- for block in draft.blocks %}
+<div style="margin:0 0 16px">
+{%- if block.heading %}
+<h2 style="font-size:16px;margin:12px 0 4px">{{ block.heading }}</h2>
+{%- endif %}
+{%- for meta in block.meta %}
+<p style="margin:0;color:#5d6d7e">{{ meta }}</p>
+{%- endfor %}
+{%- for section in block.sections %}
+{%- if section.inline %}
+<p style="margin:6px 0"><strong>{{ section.title }}:</strong> {{ section.lines | map(attribute="text") | join("; ") }}</p>
+{%- else %}
+<h3 style="font-size:14px;margin:10px 0 2px">{{ section.title }}</h3>
+<ul style="margin:0 0 0 1.2em;padding:0;list-style:disc">
+{%- for item in section.lines %}{{ line(item) }}{% endfor %}
+</ul>
+{%- endif %}
+{%- endfor %}
+</div>
+{%- endfor %}
+</div>

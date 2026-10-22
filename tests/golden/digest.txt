@@ -1,0 +1,11 @@
+work: 1 critical, 1 constraint bump across 2 repos
+
+  Security:
+    CRITICAL axios in 2 repos
+      example-org/api: axios 0.21.1 -> 0.21.4
+      example-org/app: axios 0.21.1 -> 0.21.4
+  Constraint bumps:
+    example-org/app: vue 2.7.0 -> 3.5.0 <https://github.com/vuejs/core>
+
+== Health
+  Last checked: 2026-06-01 00:00 UTC
