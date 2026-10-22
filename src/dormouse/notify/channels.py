@@ -249,3 +249,9 @@ def feed_digests(engine: Engine, *, feed: str | None, limit: int) -> list[Stored
             query = query.where(DigestRow.feed == feed)
         rows = session.scalars(query.order_by(DigestRow.id.desc()).limit(limit))
         return [_stored(r) for r in rows]
+
+
+def stored_digest(engine: Engine, digest_id: int) -> StoredDigest | None:
+    with Session(engine) as session:
+        row = session.get(DigestRow, digest_id)
+        return _stored(row) if row is not None else None

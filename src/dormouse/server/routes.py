@@ -5,11 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import Engine
 
+from dormouse.check.models import SourceStatus
+from dormouse.check.store import StateStore
 from dormouse.config import Settings
 from dormouse.db.catalog import Catalog
 from dormouse.db.slugs import SYSTEM, UNCATEGORIZED
-from dormouse.notify.channels import feed_digests
+from dormouse.notify.channels import feed_digests, stored_digest
 from dormouse.notify.render import ENVIRONMENT
+from dormouse.notify.system import succeeded
 from dormouse.server.atom import CONTENT_TYPE, MAX_ENTRIES, atom_feed
 from dormouse.server.security import ALLOWED_METHODS, require_viewer
 
@@ -72,3 +75,38 @@ def category_feed(request: Request, slug: str) -> Response:
     if slug not in known:
         raise HTTPException(status_code=404)
     return _feed(request, slug, f"dormouse: {known[slug]}")
+
+
+@router.api_route("/digests/{digest_id}", methods=_METHODS, response_class=HTMLResponse)
+def digest_page(request: Request, digest_id: int) -> HTMLResponse:
+    digest = stored_digest(_engine(request), digest_id)
+    if digest is None:
+        raise HTTPException(status_code=404)
+    return HTMLResponse(ENVIRONMENT.get_template("digest_page.html.j2").render(digest=digest))
+
+
+@router.api_route("/healthz", methods=_METHODS)
+def healthz(request: Request) -> JSONResponse:
+    """Check health: 200 while the latest finished check succeeded, 503 otherwise.
+
+    Errors are reported as short codes (which sources failed), never as messages, which can
+    carry paths or URLs.
+    """
+    runs = [r for r in StateStore(_engine(request)).runs(limit=50) if r.finished_at]
+    last = runs[0] if runs else None
+    good = next((r for r in runs if succeeded(r)), None)
+    errors: list[str] = []
+    if last is not None and not succeeded(last):
+        errors = sorted(k for k, v in last.sources.items() if v == SourceStatus.FAILED)
+        if last.error:
+            errors.append("check")
+    healthy = last is not None and not errors
+    body = {
+        "status": "ok" if healthy else ("never-checked" if last is None else "failing"),
+        "last_check": last.finished_at.isoformat() if last and last.finished_at else None,
+        "last_success": good.finished_at.isoformat() if good and good.finished_at else None,
+        "failed": errors,
+    }
+    return JSONResponse(
+        body, status_code=200 if healthy else 503, headers={"cache-control": "no-store"}
+    )

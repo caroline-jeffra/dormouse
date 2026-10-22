@@ -1,0 +1,7 @@
+{% extends "page.html.j2" %}
+{% set title = digest.title %}
+{% block content %}
+<p style="margin:0 0 8px;font-size:13px;color:#5d6d7e">{{ digest.kind }} · {{ digest.feed }} · {{ digest.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</p>
+{# The stored digest HTML was rendered and escaped by Dormouse when it was published. #}
+{{ digest.html | safe }}
+{% endblock %}
