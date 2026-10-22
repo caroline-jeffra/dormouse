@@ -132,11 +132,12 @@ class Usage(_Model):
     digest: str | None = None
 
     @property
-    def key(self) -> tuple[str, str, str, str, str, str]:
-        """The identity of a usage: one per ``(ecosystem, name, manifest, scope, kind, role)``.
+    def key(self) -> tuple[str, str, str, str, str, str, str]:
+        """The identity of a usage: ``(ecosystem, name, manifest, scope, kind, role, version)``.
 
-        ``role`` is part of the key so a runtime constraint (``require.php``) and a concrete
-        platform pin (``config.platform.php``) in one manifest do not collide.
+        ``role`` keeps a runtime constraint (``require.php``) and a concrete platform pin
+        (``config.platform.php``) in one manifest apart; ``version`` keeps the several resolved
+        versions of one package in a lockfile (nested ``node_modules``) apart.
         """
         return (
             self.ecosystem,
@@ -145,6 +146,7 @@ class Usage(_Model):
             str(self.scope),
             str(self.kind),
             str(self.role or ""),
+            self.version or "",
         )
 
 

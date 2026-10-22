@@ -68,7 +68,7 @@ def ingest(tree: Tree, meta: IngestMeta, parsers: Sequence[Parser] | None = None
 
     manifests = []
     usages: list[Usage] = []
-    seen: set[tuple[str, str, str, str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, str, str, str]] = set()
     for parser in active:
         result = _run_parser(parser, files)
         warnings.extend(result.warnings)
