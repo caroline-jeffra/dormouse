@@ -299,3 +299,44 @@ def test_untracked_repos_findings_are_hidden_but_kept(engine: Engine) -> None:
     by_key = {f.key: f for f in store.findings(now=T0 + DAY)}
     assert by_key["npm|axios"].tracked is True
     assert by_key["npm|vue"].baseline is False
+
+
+def test_subjects_unknown_on_the_baseline_check_stay_baseline_when_they_arrive(
+    engine: Engine,
+) -> None:
+    store = FindingStore(engine)
+    unknown = {(FindingType.VULN, "npm|axios")}
+    store.apply(REPO, _result(_candidate("npm|vue"), unknown=unknown), now=T0)
+    store.apply(REPO, _result(_candidate("npm|vue"), unknown=unknown), now=T0 + DAY)
+    changes = store.apply(
+        REPO,
+        _result(_candidate("npm|vue"), _candidate(), _candidate("npm|lodash")),
+        now=T0 + 2 * DAY,
+    )
+    assert changes == Changes(opened=2, unchanged=1)
+    baseline = {f.key: f.baseline for f in store.findings(now=T0)}
+    assert baseline == {"npm|vue": True, "npm|axios": True, "npm|lodash": False}
+    assert store.apply(
+        REPO,
+        _result(_candidate("npm|vue"), _candidate(), _candidate("npm|lodash")),
+        now=T0 + 3 * DAY,
+    ) == Changes(unchanged=3)
+
+
+def test_a_pending_subject_that_resolves_absent_is_no_longer_pending(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(unknown={(FindingType.VULN, "npm|axios")}), now=T0)
+    store.apply(REPO, _result(), now=T0 + DAY)  # evaluated: clean
+    store.apply(REPO, _result(_candidate()), now=T0 + 2 * DAY)
+    [finding] = store.findings(now=T0)
+    assert finding.baseline is False
+
+
+def test_pending_baseline_subjects_expire_after_thirty_days(engine: Engine) -> None:
+    store = FindingStore(engine)
+    unknown = {(FindingType.VULN, "npm|axios")}
+    store.apply(REPO, _result(unknown=unknown), now=T0)
+    store.apply(REPO, _result(unknown=unknown), now=T0 + 10 * DAY)
+    store.apply(REPO, _result(_candidate()), now=T0 + 31 * DAY)
+    [finding] = store.findings(now=T0)
+    assert finding.baseline is False

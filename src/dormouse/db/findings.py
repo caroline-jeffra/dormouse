@@ -20,6 +20,8 @@ from dormouse.db.models import FindingRow, RepoRow, SuppressionRow
 from dormouse.diff.model import Candidate, DiffResult
 
 _MATERIAL = "_material"
+PENDING_BASELINE = timedelta(days=30)
+"""How long a subject the baseline check could not evaluate still counts as baseline."""
 
 
 class SuppressionKind(StrEnum):
@@ -83,6 +85,18 @@ def _material(row: FindingRow) -> set[str]:
     return set(row.details.get(_MATERIAL, []))
 
 
+def _subject(finding_type: str, key: str) -> str:
+    return f"{finding_type} {key}"
+
+
+def _live_pending(pending: dict[str, str], now: datetime) -> dict[str, str]:
+    return {
+        s: since
+        for s, since in pending.items()
+        if now - datetime.fromisoformat(since) <= PENDING_BASELINE
+    }
+
+
 def _details(candidate: Candidate) -> dict[str, Any]:
     return {**candidate.details, _MATERIAL: sorted(candidate.material)}
 
@@ -96,7 +110,8 @@ class FindingStore:
         counts = dict.fromkeys(("opened", "reopened", "changed", "resolved", "unchanged"), 0)
         with Session(self._engine) as session, session.begin():
             repo = session.scalars(select(RepoRow).where(RepoRow.identity == identity)).one()
-            baseline = repo.findings_checked_at is None
+            first = repo.findings_checked_at is None
+            pending = {} if first else _live_pending(repo.baseline_pending, now)
             rows = {
                 (r.type, r.key): r
                 for r in session.scalars(select(FindingRow).where(FindingRow.repo_id == repo.id))
@@ -105,6 +120,7 @@ class FindingStore:
             for subject, candidate in produced.items():
                 row = rows.get((str(subject[0]), subject[1]))
                 if row is None:
+                    baseline = first or _subject(*subject) in pending
                     session.add(self._new(repo.id, candidate, now, baseline=baseline))
                     counts["opened"] += 1
                 else:
@@ -116,6 +132,11 @@ class FindingStore:
                     row.resolved_at = now
                     row.resolution_published_at = None
                     counts["resolved"] += 1
+            # Only subjects still unknown stay pending; the baseline check starts the list.
+            unknown_subjects = {_subject(t, k) for t, k in unknown}
+            if first:
+                pending = dict.fromkeys(unknown_subjects, now.isoformat())
+            repo.baseline_pending = {s: t for s, t in pending.items() if s in unknown_subjects}
             repo.findings_checked_at = now
         return Changes(**counts)
 
