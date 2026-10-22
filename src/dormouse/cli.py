@@ -2,6 +2,8 @@
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version as _pkg_version
@@ -15,6 +17,7 @@ from dormouse.config import Settings, load_settings
 from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
 from dormouse.db.engine import open_engine
+from dormouse.gitio import GitTooOldError
 from dormouse.services import InventoryEntry, db_path, inventory, scan_tracked
 from dormouse.services import discover as discover_repos
 
@@ -54,6 +57,15 @@ def runtime(ctx: typer.Context) -> Runtime:
     obj = ctx.obj
     assert isinstance(obj, Runtime)  # noqa: S101
     return obj
+
+
+@contextmanager
+def _git_guard() -> Iterator[None]:
+    try:
+        yield
+    except GitTooOldError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
 
 
 def _version_callback(value: bool) -> None:
@@ -97,7 +109,8 @@ def repos_discover(ctx: typer.Context, host_path: str) -> None:
     """Find git repos under HOST_PATH and add them to the catalog (untracked)."""
     rt = runtime(ctx)
     root = os.path.abspath(Path(host_path).expanduser())  # noqa: PTH100
-    result = discover_repos(root, settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
+    with _git_guard():
+        result = discover_repos(root, settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
     typer.echo(f"found {len(result.repos)} repos under {root}")
     for identity in result.duplicate_identities:
         typer.echo(f"warning: {identity} has several checkouts; the freshest is scanned", err=True)
@@ -168,7 +181,8 @@ def categories_list(ctx: typer.Context) -> None:
 def scan(ctx: typer.Context) -> None:
     """Scan every tracked repo at its default-branch ref and store the snapshot."""
     rt = runtime(ctx)
-    report = scan_tracked(settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
+    with _git_guard():
+        report = scan_tracked(settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
     typer.echo(
         f"scanned {report.scanned} repos ({report.changed} changed), "
         f"{len(report.missing)} missing, {len(report.failed)} failed"

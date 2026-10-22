@@ -10,6 +10,7 @@ from dormouse.config import Settings
 from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
 from dormouse.db.snapshots import SnapshotStore
+from dormouse.gitio import require_git_version
 from dormouse.sources.base import RepoSource
 from dormouse.sources.local import LocalMountSource
 
@@ -38,6 +39,7 @@ def discover(
     now: datetime | None = None,
 ) -> DiscoverResult:
     """Find repos under ``host_path`` and record them in the catalog."""
+    require_git_version()
     now = now or datetime.now(UTC)
     discovery = _source(settings, source).discover(host_path)
     found = discovery.repos
@@ -73,6 +75,7 @@ def scan_tracked(
     now: datetime | None = None,
 ) -> ScanReport:
     """Scan every tracked repo; one repo's failure never stops the others."""
+    require_git_version()
     now = now or datetime.now(UTC)
     src = _source(settings, source)
     catalog = Catalog(engine)

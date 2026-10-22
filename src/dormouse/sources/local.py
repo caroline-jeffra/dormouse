@@ -9,7 +9,7 @@ from pathlib import Path, PurePath
 from dormouse.config import Mount
 from dormouse.contract.identity import local_identity, normalise_remote
 from dormouse.contract.snapshot import Snapshot
-from dormouse.gitio import GitRepo
+from dormouse.gitio import GitRepo, GitTooOldError
 from dormouse.ingest import IngestMeta, ingest
 from dormouse.sources.base import DiscoveredRepo, Discovery, DiscoveryFailure
 
@@ -92,6 +92,8 @@ class LocalMountSource:
             shown = self.to_host(path)
             try:
                 result.repos.append(self._describe(path, shown))
+            except GitTooOldError:
+                raise
             except Exception as exc:  # scanned repos are untrusted; one must not stop the rest
                 result.failed.append(DiscoveryFailure(shown, f"{type(exc).__name__}: {exc}"))
         return result

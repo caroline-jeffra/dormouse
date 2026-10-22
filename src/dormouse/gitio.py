@@ -4,7 +4,9 @@ Never runs ``status``/``diff``/``fetch`` and neutralises repo-controlled hooks a
 because the scanned repos are untrusted input.
 """
 
+import functools
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -16,6 +18,9 @@ from dormouse.contract.snapshot import RefRung, SnapshotWarning
 DEFAULT_BRANCHES = ("main", "master", "develop")
 MAX_BLOB_BYTES = 5 * 1024 * 1024
 TIMEOUT_SECONDS = 30
+# GIT_NO_LAZY_FETCH, which keeps partial-clone repos from running repo-configured transports,
+# is ignored by older git.
+MIN_GIT_VERSION = (2, 44, 0)
 
 _HARDENING = [
     "-c",
@@ -46,12 +51,58 @@ class GitError(Exception):
     """A git command failed."""
 
 
+class GitTooOldError(GitError):
+    """The installed git is too old (or unrecognisable) to read untrusted repos safely."""
+
+
 class EmptyRepoError(GitError):
     """The repo has no commits."""
 
 
 class BlobTooLargeError(GitError):
     """A file exceeds the read cap."""
+
+
+def _read_version_output() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=TIMEOUT_SECONDS,
+            check=False,
+            start_new_session=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return _text(result.stdout).strip()
+
+
+@functools.cache
+def git_version() -> tuple[int, int, int]:
+    """The installed git's version, read once. Raises ``GitTooOldError`` if unreadable."""
+    output = _read_version_output()
+    match = re.search(r"\bversion (\d+)\.(\d+)(?:\.(\d+))?", output)
+    if not match:
+        raise GitTooOldError(
+            f"unparseable git version (got {output!r}); "
+            f"dormouse requires git >= {_dotted(MIN_GIT_VERSION)}"
+        )
+    major, minor, patch = match.groups(default="0")
+    return int(major), int(minor), int(patch)
+
+
+def _dotted(version: tuple[int, int, int]) -> str:
+    return ".".join(map(str, version))
+
+
+def require_git_version() -> None:
+    """Raise ``GitTooOldError`` unless git is at least ``MIN_GIT_VERSION``."""
+    found = git_version()
+    if found < MIN_GIT_VERSION:
+        raise GitTooOldError(
+            f"git {_dotted(found)} is too old: dormouse requires git >= {_dotted(MIN_GIT_VERSION)}"
+        )
 
 
 @dataclass(frozen=True)
@@ -64,6 +115,7 @@ class ResolvedRef:
 
 class GitRepo:
     def __init__(self, path: Path, *, max_blob_bytes: int = MAX_BLOB_BYTES) -> None:
+        require_git_version()
         self.path = path
         self.max_blob_bytes = max_blob_bytes
 
