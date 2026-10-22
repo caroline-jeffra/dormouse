@@ -13,6 +13,7 @@ dependencies = [
     "alembic",
     "packaging",
     "httpx>=0.28.1",
+    "cvss>=3.6",
 ]
 
 [project.scripts]
@@ -49,6 +50,10 @@ plugins = ["pydantic.mypy"]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code"]
 files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["cvss", "cvss.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers --strict-config"
