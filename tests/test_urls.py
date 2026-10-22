@@ -38,6 +38,14 @@ def test_plain_http_urls_pass(url: str) -> None:
         "https://example.com:99999/x",
         "//example.com/x",
         "https://example.com/" + "a" * MAX_URL_LENGTH,
+        "https://example.com/\ud800",
+        "https://example.com/\ue000",
+        "https://example.com/>x",
+        'https://example.com/"x',
+        "https://evil.example\\github.com",
+        "https://example.com/{x}",
+        "https://g\u0456thub.com/x",
+        "https://github.com\u3002evil.example/x",
     ],
 )
 def test_unsafe_urls_are_rejected(url: object) -> None:

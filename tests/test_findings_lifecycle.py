@@ -396,3 +396,15 @@ def test_rows_and_ignores_from_before_alias_tracking_stay_quiet(engine: Engine) 
     flipped = _vuln(("GHSA-1", ["PYSEC-1"]))
     assert store.apply(REPO, _result(flipped), now=T0 + DAY) == Changes(unchanged=1)
     assert store.findings(now=T0 + DAY)[0].suppressed_by is not None
+
+
+def test_stored_aliases_alone_can_connect_an_old_and_a_new_kept_id(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(_vuln(("PYSEC-1", ["CVE-1"]))), now=T0)
+    [finding] = store.findings(now=T0)
+    store.suppress(finding.id, SuppressionKind.IGNORE_VERSION, now=T0)
+    # The new id shares only CVE-1 with what was stored: no news, the ignore holds.
+    renamed = _vuln(("GHSA-1", ["CVE-1"]))
+    assert store.apply(REPO, _result(renamed), now=T0 + DAY) == Changes(unchanged=1)
+    [finding] = store.findings(now=T0 + DAY)
+    assert finding.suppressed_by is not None
