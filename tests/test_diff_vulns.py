@@ -114,3 +114,18 @@ def test_internal_and_declared_only_usages_are_not_considered() -> None:
     usages = [package("axios", origin=OriginKind.VCS), package("axios", None)]
     result = vuln_findings(context(usages, _state(Severity.HIGH)))
     assert (result.produced, result.unknown) == ([], set())
+
+
+def test_an_advisory_published_under_several_ids_counts_once() -> None:
+    state = _state(Severity.CRITICAL)
+    state.add_answer("npm", "axios", "1.0.0", "GHSA-1", "PYSEC-1", "GHSA-other")
+    state.add_advisory("PYSEC-1", None, fixed="1.2.0")
+    state.add_advisory("GHSA-other", Severity.LOW, fixed="1.2.0")
+    pysec = state.advisory_details["PYSEC-1"]
+    state.advisory_details["PYSEC-1"] = pysec.model_copy(update={"aliases": ("GHSA-1",)})
+    [finding] = vuln_findings(context([package("axios")], state)).produced
+    advisories = {a["id"]: a for a in finding.details["advisories"]}
+    assert set(advisories) == {"GHSA-1", "GHSA-other"}
+    assert advisories["GHSA-1"]["aliases"] == ["PYSEC-1"]
+    assert advisories["GHSA-1"]["severity"] == "critical"
+    assert finding.material == {"GHSA-1", "GHSA-other", "severity:critical"}

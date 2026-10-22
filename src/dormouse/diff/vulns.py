@@ -95,6 +95,7 @@ def _candidate(
             entry["fixed_in"][version] = fix
     if not reported:
         return None
+    reported = _merge_aliases(reported)
     using = [group[i] for i in sorted(reporters)]
     worst = max((Severity(e["severity"]) for e in reported.values()), key=lambda s: s.rank)
     versions = sorted({u.version or "" for u in using})
@@ -127,3 +128,32 @@ def _fix_for(version: str, reported: dict[str, dict[str, Any]], ecosystem: str) 
         if parsed is not None:
             ordered.append((parsed, str(fix)))
     return max(ordered)[1] if ordered else None
+
+
+def _preference(entry: dict[str, Any]) -> tuple[bool, bool, str]:
+    return (not entry["severity_known"], not entry["id"].startswith("GHSA-"), entry["id"])
+
+
+def _merge_aliases(reported: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Count one vulnerability once when OSV lists it under several ids (GHSA and PYSEC).
+
+    Aliased entries collapse into the preferred one (a known severity, then a GHSA id), which
+    keeps the worst severity of the group and lists the other ids among its aliases.
+    """
+    group_of = {osv_id: {osv_id} for osv_id in reported}
+    for osv_id, entry in reported.items():
+        for alias in entry["aliases"]:
+            if alias in reported and group_of[alias] is not group_of[osv_id]:
+                merged = group_of[osv_id] | group_of[alias]
+                for member in merged:
+                    group_of[member] = merged
+    merged_entries: dict[str, dict[str, Any]] = {}
+    for members in {id(g): g for g in group_of.values()}.values():
+        entries = sorted((reported[m] for m in members), key=_preference)
+        keep = dict(entries[0])
+        worst = max((Severity(e["severity"]) for e in entries), key=lambda s: s.rank)
+        keep["severity"] = str(worst)
+        others = {e["id"] for e in entries[1:]}
+        keep["aliases"] = sorted(set(keep["aliases"]) | others)
+        merged_entries[keep["id"]] = keep
+    return merged_entries
