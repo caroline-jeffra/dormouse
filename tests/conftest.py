@@ -3,10 +3,13 @@
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
+
+from dormouse.http import HttpClient
 
 COMMIT_DATE = "2024-01-02T03:04:05+00:00"
 
@@ -97,3 +100,17 @@ def fake_origin(
     git(repo, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
     if set_head:
         git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}")
+
+
+@pytest.fixture
+def http_client(tmp_path: Path) -> Iterator[HttpClient]:
+    """A client with no real waiting; pair it with ``respx.mock`` so nothing leaves the test."""
+    with HttpClient(
+        cache_dir=tmp_path / "http-cache",
+        ttl=timedelta(hours=6),
+        timeout=5,
+        user_agent="dormouse-test/1",
+        default_interval=0,
+        sleep=lambda _: None,
+    ) as client:
+        yield client
