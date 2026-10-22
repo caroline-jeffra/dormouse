@@ -11,7 +11,7 @@ from dormouse.contract.snapshot import Snapshot, SnapshotWarning
 from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.gitio import require_git_version
-from dormouse.parallel import Failed, map_isolated
+from dormouse.parallel import Failed, iter_isolated
 from dormouse.sources.base import RepoSource
 from dormouse.sources.local import LocalMountSource
 
@@ -100,12 +100,14 @@ def scan_tracked(
             to_scan.append((repo, repo.path))
 
     # Git and parsing run on worker threads; every database write below stays on this one.
-    outcomes = map_isolated(
+    # Each repo is saved as soon as it finishes, so an interrupted scan keeps what it did.
+    outcomes = iter_isolated(
         lambda item: src.scan(item[1], identity=item[0].identity, now=now),
         to_scan,
         workers=settings.scan_workers,
     )
-    for (repo, _), outcome in zip(to_scan, outcomes, strict=True):
+    for index, outcome in outcomes:
+        repo = to_scan[index][0]
         try:
             if isinstance(outcome, Failed):
                 raise outcome.error
@@ -123,6 +125,7 @@ def scan_tracked(
         else:
             report.scanned += 1
             report.changed += int(result.changed)
+    report.failed.sort()
     return report
 
 
