@@ -80,15 +80,17 @@ def _migration_engine(url: URL) -> Engine:
     return engine
 
 
-def migrate(engine: Engine, script_location: Path = MIGRATIONS_DIR) -> None:
-    """Upgrade the database to the latest revision, atomically."""
+def migrate(
+    engine: Engine, script_location: Path = MIGRATIONS_DIR, *, revision: str = "head"
+) -> None:
+    """Upgrade the database to ``revision`` (the latest by default), atomically."""
     config = Config()
     config.set_main_option("script_location", str(script_location))
     migration_engine = _migration_engine(engine.url)
     try:
         with migration_engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.upgrade(config, "head")
+            command.upgrade(config, revision)
     finally:
         migration_engine.dispose()
 

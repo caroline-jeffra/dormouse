@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from dormouse.contract.snapshot import SnapshotWarning
 from dormouse.db.models import CategoryRow, LocationRow, RepoRow, ScanDirRow
+from dormouse.db.slugs import unique_slug
 
 
 class NotFoundError(Exception):
@@ -47,6 +48,7 @@ class RepoSummary:
     locations: list[Location]
     first_seen_at: datetime
     last_scanned_at: datetime | None
+    category_slug: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ class ScanDirSummary:
 class CategorySummary:
     name: str
     repo_count: int
+    slug: str = ""
 
 
 def _within(path: str, directory: str) -> bool:
@@ -233,7 +236,8 @@ class Catalog:
             repo = self._resolve(session, ref)
             row = session.scalar(select(CategoryRow).where(CategoryRow.name == category))
             if row is None:
-                row = CategoryRow(name=category)
+                slug = unique_slug(category, set(session.scalars(select(CategoryRow.slug))))
+                row = CategoryRow(name=category, slug=slug)
                 session.add(row)
                 session.flush()
             repo.category_id = row.id
@@ -273,6 +277,7 @@ class Catalog:
                         ],
                         first_seen_at=repo.first_seen_at,
                         last_scanned_at=repo.last_scanned_at,
+                        category_slug=category.slug if category else None,
                     )
                 )
             return summaries
@@ -285,9 +290,9 @@ class Catalog:
     def list_categories(self) -> list[CategorySummary]:
         with Session(self._engine) as session:
             rows = session.execute(
-                select(CategoryRow.name, func.count(RepoRow.id))
+                select(CategoryRow.name, func.count(RepoRow.id), CategoryRow.slug)
                 .outerjoin(RepoRow, RepoRow.category_id == CategoryRow.id)
                 .group_by(CategoryRow.id)
                 .order_by(CategoryRow.name)
             )
-            return [CategorySummary(name, count) for name, count in rows]
+            return [CategorySummary(name, count, slug) for name, count, slug in rows]
