@@ -103,7 +103,7 @@ def _logical_lines(text: str) -> list[str]:
     return out
 
 
-def _image_usages(
+def image_usages(
     raw: str, resolved: str, unresolved: bool, source_kind: str, path: str
 ) -> list[Usage]:
     if unresolved:
@@ -215,7 +215,7 @@ class DockerParser:
                 if ref.lower() in stages or ref.lower() == "scratch":
                     continue
                 resolved, unresolved = expand(ref, env)
-                self._add(_image_usages(ref, resolved, unresolved, source_kind, path), result)
+                self._add(image_usages(ref, resolved, unresolved, source_kind, path), result)
 
     def _compose(self, path: str, data: bytes, result: ParseResult) -> None:
         try:
@@ -236,4 +236,4 @@ class DockerParser:
             if not isinstance(ref, str):
                 continue
             resolved, unresolved = expand(ref, {})
-            self._add(_image_usages(ref, resolved, unresolved, basename(path), path), result)
+            self._add(image_usages(ref, resolved, unresolved, basename(path), path), result)
