@@ -275,3 +275,18 @@ def test_discover_prints_an_identity_changed_warning(code_root: Path) -> None:
     assert "warning [identity-changed]" in result.output
     listing = runner.invoke(app, ["repos", "list", "--tracked"]).stdout
     assert "gitlab.example.com/example-org/z\ttracked\tkeep" in listing
+
+
+def test_track_warns_to_only_track_trusted_repos(code_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(code_root)])
+    result = runner.invoke(
+        app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "a"]
+    )
+    assert result.exit_code == 0
+    assert "only track repos you trust" in result.stderr
+    assert "trust" not in result.stdout
+
+
+def test_scan_help_says_only_trusted_repos_are_scanned() -> None:
+    result = runner.invoke(app, ["scan", "--help"])
+    assert "trust" in result.stdout

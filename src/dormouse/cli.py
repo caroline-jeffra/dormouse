@@ -21,6 +21,11 @@ from dormouse.gitio import GitTooOldError
 from dormouse.services import InventoryEntry, db_path, inventory, scan_tracked
 from dormouse.services import discover as discover_repos
 
+TRUST_WARNING = (
+    "warning: only track repos you trust. Scans read their committed manifests and git "
+    "objects, and a hostile repo can make a scan very slow or exhaust memory."
+)
+
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 repos_app = typer.Typer(no_args_is_help=True, help="Discover, list and track repos.")
 categories_app = typer.Typer(no_args_is_help=True, help="Repo categories.")
@@ -157,6 +162,7 @@ def repos_track(
     catalog = Catalog(runtime(ctx).engine)
     identity = _resolve_ref(catalog, ref)
     catalog.track(identity, category=category, now=datetime.now(UTC))
+    typer.echo(TRUST_WARNING, err=True)
     typer.echo(f"tracking {identity} in {category}")
 
 
@@ -181,7 +187,11 @@ def categories_list(ctx: typer.Context) -> None:
 
 @app.command("scan")
 def scan(ctx: typer.Context) -> None:
-    """Scan every tracked repo at its default-branch ref and store the snapshot."""
+    """Scan every tracked repo at its default-branch ref and store the snapshot.
+
+    Only track and scan repos you trust: hostile repo content can make a scan very slow or
+    exhaust memory.
+    """
     rt = runtime(ctx)
     with _git_guard():
         report = scan_tracked(settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
