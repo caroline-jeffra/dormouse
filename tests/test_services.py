@@ -1,0 +1,141 @@
+import shutil
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine
+
+from dormouse.config import Settings
+from dormouse.db.catalog import Catalog
+from dormouse.db.engine import open_engine
+from dormouse.db.snapshots import SnapshotStore
+from dormouse.services import discover, scan_tracked
+from tests.conftest import commit_files, fake_origin, git
+
+MakeRepo = Callable[..., Path]
+T0 = datetime(2024, 5, 1, tzinfo=UTC)
+COMPOSER = '{"require": {"acme/widgets": "^1.0"}}'
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Engine:
+    return open_engine(tmp_path / "data" / "dormouse.db")
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(data_dir=tmp_path / "data")
+
+
+def _add_repo(root: Path, init_repo: MakeRepo, name: str, files: dict[str, str]) -> Path:
+    repo = init_repo(name)
+    commit_files(repo, files)
+    fake_origin(repo, url=f"git@gitlab.example.com:example-org/{name}.git")
+    root.mkdir(exist_ok=True)
+    return repo.rename(root / name)
+
+
+def test_discover_records_repos_in_the_catalog(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    _add_repo(root, init_repo, "a", {"README.md": "x"})
+    result = discover(str(root), settings=settings, engine=engine, now=T0)
+    assert [r.identity for r in result.repos] == ["gitlab.example.com/example-org/a"]
+    assert Catalog(engine).list_repos()[0].tracked is False
+
+
+def test_discover_reports_duplicate_checkouts(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    a = _add_repo(root, init_repo, "a", {"README.md": "x"})
+    shutil.copytree(a, root / "a-copy")
+    result = discover(str(root), settings=settings, engine=engine, now=T0)
+    assert result.duplicate_identities == ["gitlab.example.com/example-org/a"]
+    assert len(result.repos) == 1
+    assert len(result.repos[0].locations) == 2
+
+
+def test_scan_tracked_scans_only_tracked_repos_and_saves_snapshots(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    _add_repo(root, init_repo, "a", {"composer.json": COMPOSER})
+    _add_repo(root, init_repo, "b", {"composer.json": COMPOSER})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    Catalog(engine).track("gitlab.example.com/example-org/a", category="active", now=T0)
+    report = scan_tracked(settings=settings, engine=engine, now=T0)
+    assert (report.scanned, report.changed, report.failed, report.missing) == (1, 1, [], [])
+    store = SnapshotStore(engine)
+    snap = store.latest("gitlab.example.com/example-org/a")
+    assert snap is not None
+    assert [u.name for u in snap.usages] == ["acme/widgets"]
+    assert snap.repo.ref_name == "origin/main"
+    assert store.latest("gitlab.example.com/example-org/b") is None
+
+
+def test_rescanning_unchanged_repo_adds_no_snapshot(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    _add_repo(root, init_repo, "a", {"composer.json": COMPOSER})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    Catalog(engine).track("gitlab.example.com/example-org/a", category="c", now=T0)
+    scan_tracked(settings=settings, engine=engine, now=T0)
+    report = scan_tracked(settings=settings, engine=engine, now=T0 + timedelta(days=1))
+    assert (report.scanned, report.changed) == (1, 0)
+    assert len(SnapshotStore(engine).history("gitlab.example.com/example-org/a")) == 1
+
+
+def test_vanished_repo_is_marked_missing_and_others_still_scan(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    gone = _add_repo(root, init_repo, "gone", {"composer.json": COMPOSER})
+    _add_repo(root, init_repo, "kept", {"composer.json": COMPOSER})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    catalog = Catalog(engine)
+    for name in ("gone", "kept"):
+        catalog.track(f"gitlab.example.com/example-org/{name}", category="c", now=T0)
+    shutil.rmtree(gone)
+    report = scan_tracked(settings=settings, engine=engine, now=T0)
+    assert report.scanned == 1
+    assert report.missing == ["gitlab.example.com/example-org/gone"]
+    assert next(r for r in catalog.list_repos() if r.name == "gone").missing is True
+
+
+def test_one_repos_failure_is_isolated(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    root.mkdir()
+    empty = init_repo("empty")  # no commits: cannot be scanned
+    fake_origin_url = "git@gitlab.example.com:example-org/empty.git"
+    git(empty, "remote", "add", "origin", fake_origin_url)
+    empty.rename(root / "empty")
+    _add_repo(root, init_repo, "ok", {"composer.json": COMPOSER})
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    catalog = Catalog(engine)
+    for name in ("empty", "ok"):
+        catalog.track(f"gitlab.example.com/example-org/{name}", category="c", now=T0)
+    report = scan_tracked(settings=settings, engine=engine, now=T0)
+    assert report.scanned == 1
+    assert [identity for identity, _ in report.failed] == ["gitlab.example.com/example-org/empty"]
+    assert "EmptyRepoError" in report.failed[0][1]
+
+
+def test_duplicate_checkout_warning_is_attached_to_the_snapshot(
+    tmp_path: Path, init_repo: MakeRepo, engine: Engine, settings: Settings
+) -> None:
+    root = tmp_path / "code"
+    a = _add_repo(root, init_repo, "a", {"composer.json": COMPOSER})
+    shutil.copytree(a, root / "a-copy")
+    discover(str(root), settings=settings, engine=engine, now=T0)
+    identity = "gitlab.example.com/example-org/a"
+    Catalog(engine).track(identity, category="c", now=T0)
+    scan_tracked(settings=settings, engine=engine, now=T0)
+    snap = SnapshotStore(engine).latest(identity)
+    assert snap is not None
+    assert [w.code for w in snap.warnings] == ["duplicate-checkout"]

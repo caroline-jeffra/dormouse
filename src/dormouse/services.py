@@ -1,0 +1,101 @@
+"""Use cases shared by the CLI and, from M3, the HTTP API."""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy import Engine
+
+from dormouse.config import Settings
+from dormouse.contract.snapshot import SnapshotWarning
+from dormouse.db.catalog import Catalog, FoundRepo, RepoSummary
+from dormouse.db.snapshots import SnapshotStore
+from dormouse.sources.base import RepoSource
+from dormouse.sources.local import LocalMountSource
+
+
+def db_path(settings: Settings) -> Path:
+    return settings.data_dir / "dormouse.db"
+
+
+def _source(settings: Settings, source: RepoSource | None) -> RepoSource:
+    return source or LocalMountSource(settings.mounts, settings.exclude_dirs)
+
+
+@dataclass
+class DiscoverResult:
+    repos: list[RepoSummary]
+    duplicate_identities: list[str] = field(default_factory=list)
+
+
+def discover(
+    host_path: str,
+    *,
+    settings: Settings,
+    engine: Engine,
+    source: RepoSource | None = None,
+    now: datetime | None = None,
+) -> DiscoverResult:
+    """Find repos under ``host_path`` and record them in the catalog."""
+    now = now or datetime.now(UTC)
+    found = _source(settings, source).discover(host_path)
+    catalog = Catalog(engine)
+    catalog.record_discovery(
+        host_path,
+        [FoundRepo(f.identity, f.name, f.remote_url, f.host_path, f.last_fetch_at) for f in found],
+        now=now,
+    )
+    identities = {f.identity for f in found}
+    counts = {i: sum(1 for f in found if f.identity == i) for i in identities}
+    return DiscoverResult(
+        repos=[r for r in catalog.list_repos() if r.identity in identities],
+        duplicate_identities=sorted(i for i, n in counts.items() if n > 1),
+    )
+
+
+@dataclass
+class ScanReport:
+    scanned: int = 0
+    changed: int = 0
+    missing: list[str] = field(default_factory=list)
+    failed: list[tuple[str, str]] = field(default_factory=list)
+
+
+def scan_tracked(
+    *,
+    settings: Settings,
+    engine: Engine,
+    source: RepoSource | None = None,
+    now: datetime | None = None,
+) -> ScanReport:
+    """Scan every tracked repo; one repo's failure never stops the others."""
+    now = now or datetime.now(UTC)
+    src = _source(settings, source)
+    catalog = Catalog(engine)
+    store = SnapshotStore(engine)
+    report = ScanReport()
+    for repo in catalog.list_repos(tracked=True):
+        if repo.path is None:
+            report.missing.append(repo.identity)
+            continue
+        if not src.exists(repo.path):
+            catalog.mark_missing(repo.path)
+            report.missing.append(repo.identity)
+            continue
+        try:
+            snapshot = src.scan(repo.path, identity=repo.identity, now=now)
+            live = [loc for loc in repo.locations if not loc.missing]
+            if len(live) > 1:
+                snapshot.warnings.append(
+                    SnapshotWarning(
+                        code="duplicate-checkout",
+                        message=f"{len(live) - 1} other checkout(s) of this repo exist",
+                    )
+                )
+            result = store.save(snapshot, now=now)
+        except Exception as exc:
+            report.failed.append((repo.identity, f"{type(exc).__name__}: {exc}"))
+        else:
+            report.scanned += 1
+            report.changed += int(result.changed)
+    return report
