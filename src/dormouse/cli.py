@@ -1,6 +1,7 @@
 """Command line interface: a thin layer over ``dormouse.services``."""
 
 import json
+import logging
 import os
 from collections import Counter
 from collections.abc import Iterator
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+import uvicorn
 from sqlalchemy import Engine
 
 from dormouse.config import Settings, load_settings
@@ -26,10 +28,12 @@ from dormouse.db.findings import (
 )
 from dormouse.db.findings import NotFoundError as FindingNotFoundError
 from dormouse.db.slugs import UNCATEGORIZED
-from dormouse.gitio import GitTooOldError
+from dormouse.gitio import GitTooOldError, require_git_version
 from dormouse.lock import LockHeldError
 from dormouse.render import describe
 from dormouse.report import Reporter
+from dormouse.scheduler import Scheduler
+from dormouse.server.app import create_app
 from dormouse.services import (
     CheckResult,
     InventoryEntry,
@@ -522,3 +526,44 @@ def digest_command(
         published = publish_digest(settings=rt.settings, engine=rt.engine, feed=feed, now=now)
     count = published.get("digest", 0)
     typer.echo(f"published {count} digest{'' if count == 1 else 's'}")
+
+
+GRACEFUL_SHUTDOWN_SECONDS = 5
+
+
+@app.command("serve")
+def serve_command(
+    ctx: typer.Context,
+    *,
+    host: Annotated[
+        str | None, typer.Option("--host", help="Bind address (default: server.host, 127.0.0.1).")
+    ] = None,
+    port: Annotated[int | None, typer.Option("--port", help="Port (default: server.port).")] = None,
+) -> None:
+    """Serve the feeds and digest pages, and run checks and digests on their schedules.
+
+    Keep it bound to 127.0.0.1: only Host headers in server.allowed_hosts are answered, and
+    there is no login.
+    """
+    rt = runtime(ctx)
+    settings, engine = rt.settings, rt.engine
+    with _git_guard():
+        require_git_version()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    def run_check(now: datetime) -> bool:
+        return check_repos(settings=settings, engine=engine, now=now).ok
+
+    def run_digest(feed: str, now: datetime) -> None:
+        publish_digest(settings=settings, engine=engine, feed=feed, now=now)
+
+    scheduler = Scheduler(engine, settings, run_check=run_check, run_digest=run_digest)
+    uvicorn.run(
+        create_app(settings, engine, background=scheduler),
+        host=host or settings.server.host,
+        port=port or settings.server.port,
+        workers=1,  # the scheduler lives in this process
+        proxy_headers=False,
+        server_header=False,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+    )
