@@ -6,6 +6,8 @@ file fails loudly instead of being silently ignored.
 
 import os
 from dataclasses import dataclass
+from datetime import timedelta
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
@@ -30,6 +32,20 @@ DEFAULT_EXCLUDE_DIRS = [
 DEFAULT_MAX_TREE_PATHS = 200_000
 DEFAULT_MAX_READ_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_BLOB_BYTES = 5 * 1024 * 1024
+
+
+DEFAULT_CHECK_WORKERS = 8
+DEFAULT_CHECK_CACHE_TTL = timedelta(hours=6)
+DEFAULT_CHECK_TIMEOUT = 30.0
+PROJECT_URL = "https://github.com/caroline-jeffra/dormouse"
+
+
+def _default_user_agent() -> str:
+    try:
+        package_version = version("dormouse")
+    except PackageNotFoundError:  # pragma: no cover - only when run from an uninstalled tree
+        package_version = "unknown"
+    return f"dormouse/{package_version} (+{PROJECT_URL})"
 
 
 def _default_scan_workers() -> int:
@@ -69,10 +85,28 @@ class Settings(BaseSettings):
     max_tree_paths: int = Field(default=DEFAULT_MAX_TREE_PATHS, gt=0)
     max_read_bytes: int = Field(default=DEFAULT_MAX_READ_BYTES, gt=0)
     max_blob_bytes: int = Field(default=DEFAULT_MAX_BLOB_BYTES, gt=0)
+    # `dormouse check`: lookup threads, HTTP cache freshness, per-request timeout (seconds) and
+    # the User-Agent sent to registries (no contact email: it would leak to every registry).
+    check_workers: int = Field(default=DEFAULT_CHECK_WORKERS, ge=1)
+    check_cache_ttl: timedelta = Field(default=DEFAULT_CHECK_CACHE_TTL, gt=timedelta(0))
+    check_timeout: float = Field(default=DEFAULT_CHECK_TIMEOUT, gt=0)
+    check_user_agent: str = Field(default_factory=_default_user_agent, min_length=1)
 
     @property
     def limits(self) -> Limits:
         return Limits(self.max_tree_paths, self.max_read_bytes, self.max_blob_bytes)
+
+    @property
+    def http_cache_dir(self) -> Path:
+        return self.data_dir / "http-cache"
+
+    @field_validator("check_cache_ttl", mode="before")
+    @classmethod
+    def _seconds_string(cls, value: object) -> object:
+        # Environment values are strings; let "3600" mean seconds as it does in YAML.
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value)
+        return value
 
     @field_validator("data_dir")
     @classmethod

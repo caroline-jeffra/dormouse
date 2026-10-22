@@ -24,4 +24,12 @@ max_tree_paths: 200000
 max_read_bytes: 52428800
 max_blob_bytes: 5242880
 
+# `dormouse check`: lookup threads, how long registry responses stay cached (seconds, or ISO
+# 8601 such as PT6H), per-request timeout in seconds, and the User-Agent sent to registries.
+# Responses are cached under <data_dir>/http-cache.
+# check_workers: 8
+# check_cache_ttl: PT6H
+# check_timeout: 30
+# check_user_agent: "dormouse/0.1.0 (+https://github.com/caroline-jeffra/dormouse)"
+
 # Future sources (M2+) will use placeholder hosts such as gitlab.example.com.

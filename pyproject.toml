@@ -12,6 +12,7 @@ dependencies = [
     "sqlalchemy",
     "alembic",
     "packaging",
+    "httpx>=0.28.1",
 ]
 
 [project.scripts]
@@ -27,6 +28,7 @@ dev = [
     "ruff",
     "mypy",
     "types-pyyaml",
+    "respx>=0.23.1",
 ]
 
 [tool.ruff]
