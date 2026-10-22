@@ -177,3 +177,40 @@ def test_unsupported_ecosystems_raise(http_client: HttpClient) -> None:
 )
 def test_normalise_name(ecosystem: str, name: str, key: str) -> None:
     assert normalise_name(ecosystem, name) == key
+
+
+@respx.mock
+def test_packagist_drops_a_non_http_source_url(http_client: HttpClient) -> None:
+    doc = {
+        "packages": {
+            "acme/x": [{"version": "1.0.0", "source": {"url": "git@github.com:acme/x.git"}}]
+        }
+    }
+    respx.get("https://repo.packagist.org/p2/acme/x.json").respond(json=doc)
+    assert fetch_package(http_client, "Packagist", "acme/x", now=T0).repository_url is None
+
+
+@respx.mock
+def test_pypi_skips_unsafe_project_urls(http_client: HttpClient) -> None:
+    doc = {
+        **PYPI,
+        "info": {
+            "project_urls": {
+                "Source": "javascript:alert(1)",
+                "Repository": "https://example.com/\x1b[2Jx",
+                "Code": "https://github.com/example/x",
+            },
+            "home_page": None,
+        },
+    }
+    respx.get("https://pypi.org/pypi/x/json").respond(json=doc)
+    assert fetch_package(http_client, "PyPI", "x", now=T0).repository_url == (
+        "https://github.com/example/x"
+    )
+
+
+@respx.mock
+def test_pypi_unsafe_home_page_is_dropped(http_client: HttpClient) -> None:
+    doc = {**PYPI, "info": {"project_urls": None, "home_page": "file:///etc/passwd"}}
+    respx.get("https://pypi.org/pypi/x/json").respond(json=doc)
+    assert fetch_package(http_client, "PyPI", "x", now=T0).repository_url is None

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dormouse.check.models import PackageState, TargetStatus, VersionInfo
 from dormouse.contract.snapshot import ECOSYSTEM_NPM, ECOSYSTEM_PACKAGIST, ECOSYSTEM_PYPI
 from dormouse.http import HttpClient, HttpError, HttpResponse
+from dormouse.urls import safe_url
 from dormouse.versions import Version, parse_version
 
 PACKAGIST_URL = "https://repo.packagist.org/p2/{}.json"
@@ -196,7 +197,7 @@ def _packagist(client: HttpClient, name: str) -> _Found | None:
         newest = entries[0]
         source = newest.get("source")
         if isinstance(source, Mapping) and isinstance(source.get("url"), str):
-            repository_url = source["url"].removesuffix(".git")
+            repository_url = safe_url(source["url"].removesuffix(".git"))
         abandoned = bool(newest.get("abandoned", False))
     return _Found(versions, repository_url=repository_url, abandoned=abandoned)
 
@@ -238,5 +239,6 @@ def _pypi(client: HttpClient, name: str) -> _Found | None:
             )
         )
     urls = {k.lower(): v for k, v in (document.info.project_urls or {}).items()}
-    repository_url = next((urls[k] for k in _SOURCE_KEYS if k in urls), None)
-    return _Found(versions, repository_url=repository_url or document.info.home_page)
+    candidates = [urls.get(k) for k in _SOURCE_KEYS] + [document.info.home_page]
+    repository_url = next((url for c in candidates if (url := safe_url(c))), None)
+    return _Found(versions, repository_url=repository_url)

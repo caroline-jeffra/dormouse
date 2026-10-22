@@ -135,3 +135,20 @@ def test_prereleases_and_yanked_versions_are_not_lockfile_targets() -> None:
     state = _state("npm", "vue", "2.7.0", "2.8.0-beta.1")
     usage = package("vue", "2.7.0", constraint="^2.6.0")
     assert lockfile_bumps(context([usage], state)).produced == []
+
+
+@pytest.mark.parametrize(
+    ("stored", "link"),
+    [
+        ("https://github.com/vuejs/core", "https://github.com/vuejs/core"),
+        ("javascript:alert(1)", "https://www.npmjs.com/package/vue"),
+        ("https://example.com/\x1b]8;;evil\x07", "https://www.npmjs.com/package/vue"),
+    ],
+)
+def test_bump_links_only_use_safe_repository_urls(stored: str, link: str) -> None:
+    state = _state("npm", "vue", "2.7.0", "3.5.0")
+    key = ("npm", "vue")
+    state.packages[key] = state.packages[key].model_copy(update={"repository_url": stored})
+    usage = package("vue", "2.7.0", constraint="^2.6.0")
+    [finding] = constraint_bumps(context([usage], state)).produced
+    assert finding.details["link"] == link
