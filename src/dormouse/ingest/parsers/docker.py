@@ -23,6 +23,9 @@ from dormouse.ingest.parsers._yaml import YamlTooComplexError, load_yaml, too_co
 from dormouse.ingest.parsers.base import ParseResult, basename, matches_any
 
 RUNTIME_IMAGES = {"php", "node", "python"}
+# Longest image reference ``expand`` will produce (real ones are far shorter). Without it
+# ``ARG A=<long>`` plus ``FROM $A$A...`` grows quadratically in the input and can exhaust memory.
+MAX_EXPANDED = 4096
 _VAR = re.compile(r"\$(?:\{(?P<braced>[^}]*)\}|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
 _BARE = re.compile(r"\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*)")
 _BRACED = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<op>:?[-+])(?P<arg>.*))?$")
@@ -30,11 +33,31 @@ _HEREDOC = re.compile(r"<<-?\s*[\"']?(?P<word>[A-Za-z_][A-Za-z0-9_]*)[\"']?")
 _TAG_VERSION = re.compile(r"^\d+(\.\d+){0,2}")
 
 
+class _OverflowError(Exception):
+    """The expansion would exceed ``MAX_EXPANDED``."""
+
+
 def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
-    """Substitute ``$VAR``/``${VAR}``/``${VAR:-d}``/``${VAR:+a}``; report if any stayed unknown."""
+    """Substitute ``$VAR``/``${VAR}``/``${VAR:-d}``/``${VAR:+a}``; report if any stayed unknown.
+
+    A text, or an expansion of it, longer than ``MAX_EXPANDED`` is returned unexpanded and
+    reported unresolved; the oversized string is never built.
+    """
+    if len(text) > MAX_EXPANDED:
+        return text, True
     unresolved = False
+    grown = 0
 
     def replace(match: re.Match[str]) -> str:
+        nonlocal grown
+        value = substitute(match)
+        # Output so far is at most ``len(text) + grown``; abort before it can pass the cap.
+        grown += len(value) - len(match[0])
+        if len(text) + grown > MAX_EXPANDED:
+            raise _OverflowError
+        return value
+
+    def substitute(match: re.Match[str]) -> str:
         nonlocal unresolved
         braced = match.groupdict().get("braced")
         parts = _BRACED.match(braced) if braced is not None else None
@@ -55,7 +78,10 @@ def expand(text: str, env: Mapping[str, str]) -> tuple[str, bool]:
     # the text to find that out, once per ``${`` (quadratic). Past the last ``}`` only bare
     # ``$NAME`` can match, so split there and give the tail the pattern that cannot rescan.
     cut = text.rfind("}") + 1
-    expanded = _VAR.sub(replace, text[:cut]) + _BARE.sub(replace, text[cut:])
+    try:
+        expanded = _VAR.sub(replace, text[:cut]) + _BARE.sub(replace, text[cut:])
+    except _OverflowError:
+        return text, True
     return expanded, unresolved
 
 
@@ -115,6 +141,7 @@ def image_usages(
     raw: str, resolved: str, unresolved: bool, source_kind: str, path: str
 ) -> list[Usage]:
     if unresolved:
+        raw = raw[:MAX_EXPANDED]
         return [
             Usage(
                 ecosystem=ECOSYSTEM_DOCKER,

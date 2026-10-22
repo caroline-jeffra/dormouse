@@ -5,7 +5,7 @@ import pytest
 
 from dormouse.contract.snapshot import Usage
 from dormouse.ingest.parsers.base import ParseResult
-from dormouse.ingest.parsers.docker import DockerParser, expand
+from dormouse.ingest.parsers.docker import MAX_EXPANDED, DockerParser, expand
 from tests.helpers import assert_parser_contract
 
 
@@ -253,3 +253,27 @@ def test_expand_splits_at_the_last_brace_without_changing_results() -> None:
     assert expand("x${A}y$A${B", env) == ("x1y1${B", False)
     assert expand("$A ${${A}", env) == ("1 ${${A}", True)
     assert expand("${A:-${B}} ${", env) == ("1} ${", False)
+
+
+def test_arg_reference_amplification_is_bounded_and_unresolved() -> None:
+    text = f"ARG A={'x' * 10_000}\nFROM {'$A' * 2_000}\n"
+    started = perf_counter()
+    [image] = _images(_parse({"Dockerfile": text}))
+    assert perf_counter() - started < 0.5
+    assert image.unresolved
+    assert image.raw is not None
+    assert len(image.raw) <= MAX_EXPANDED
+
+
+def test_over_long_reference_is_unresolved_with_a_truncated_raw() -> None:
+    [image] = _images(_parse({"Dockerfile": f"FROM {'a' * (MAX_EXPANDED * 4)}\n"}))
+    assert image.unresolved
+    assert image.raw == "a" * MAX_EXPANDED
+
+
+def test_expansion_up_to_the_cap_still_resolves() -> None:
+    half = MAX_EXPANDED // 2
+    assert expand("$A$A", {"A": "x" * half}) == ("x" * MAX_EXPANDED, False)
+    assert expand("$A$A", {"A": "x" * (half + 1)}) == ("$A$A", True)
+    [image] = _images(_parse({"Dockerfile": f"ARG A={'a' * (MAX_EXPANDED - 3)}\nFROM $A:1\n"}))
+    assert (image.unresolved, image.repository, image.tag) == (False, "a" * (MAX_EXPANDED - 3), "1")
