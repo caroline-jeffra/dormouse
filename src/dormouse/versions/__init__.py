@@ -9,8 +9,17 @@ from typing import Literal
 from dormouse.contract.snapshot import ECOSYSTEM_NPM, ECOSYSTEM_PACKAGIST, ECOSYSTEM_PYPI
 from dormouse.versions import composer, pep440, semver
 from dormouse.versions.base import Version
+from dormouse.versions.ranges import Range
 
-__all__ = ["BumpLevel", "Version", "bump_level", "is_stable", "parse_version"]
+__all__ = [
+    "BumpLevel",
+    "Range",
+    "Version",
+    "bump_level",
+    "is_stable",
+    "parse_range",
+    "parse_version",
+]
 
 type BumpLevel = Literal["major", "minor", "patch"]
 
@@ -23,6 +32,13 @@ def parse_version(ecosystem: str, text: str) -> Version | None:
         return composer.parse(text)
     if ecosystem == ECOSYSTEM_PYPI:
         return pep440.parse(text)
+    return None
+
+
+def parse_range(ecosystem: str, text: str) -> Range | None:
+    """Parse a declared constraint of ``ecosystem``; ``None`` if not a range we understand."""
+    if ecosystem == ECOSYSTEM_NPM:
+        return semver.parse_range(text)
     return None
 
 

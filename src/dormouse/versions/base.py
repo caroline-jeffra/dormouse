@@ -25,6 +25,14 @@ class Version:
         """A value whose natural ordering is this ecosystem's version ordering."""
         raise NotImplementedError
 
+    def _release(self) -> "Version":
+        """The stable version with the same release numbers."""
+        raise NotImplementedError
+
+    def _successor(self) -> "Version":
+        """A version just above ``self``: the minimum candidate for an exclusive lower bound."""
+        raise NotImplementedError
+
     def _keys(self, other: object) -> tuple[Any, Any] | None:
         if isinstance(other, Version) and type(other) is type(self):
             return self._key(), other._key()
