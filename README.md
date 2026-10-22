@@ -46,7 +46,7 @@ Each category has its own feed; system news has the `system` feed. Digests with 
 | `/feed/<slug>.xml` | One category's baselines, alerts and digests (`categories list` shows slugs) |
 | `/feed/system.xml` | System news |
 | `/digests/<id>` | One digest as a page |
-| `/healthz` | 200 while the latest check succeeded, 503 otherwise |
+| `/healthz` | 503 before the first check or while a whole source fails; `degraded` (200) when only some lookups failed |
 
 **There is no login.** The server answers only Host headers in `server.allowed_hosts` (blocking DNS rebinding), only GET and HEAD, and sends a strict Content-Security-Policy. Keep it bound to localhost.
 

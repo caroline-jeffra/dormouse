@@ -82,7 +82,8 @@ def test_healthz_reflects_the_latest_finished_check(engine: Engine, web: TestCli
     body = failing.json()
     assert (body["status"], body["failed"]) == ("failing", ["osv"])
     assert body["last_success"] == (NOW + timedelta(minutes=5)).isoformat()
-    _run(engine, NOW + timedelta(hours=12), error="Traceback /Users/someone/x", osv=SourceStatus.OK)
-    errored = web.get("/healthz").json()
-    assert errored["failed"] == ["check"]
-    assert "Users" not in str(errored)
+    _run(engine, NOW + timedelta(hours=12), error="3 lookups failed", osv=SourceStatus.OK)
+    degraded = web.get("/healthz")
+    assert degraded.status_code == 200
+    assert (degraded.json()["status"], degraded.json()["failed"]) == ("degraded", [])
+    assert "lookups" not in degraded.text

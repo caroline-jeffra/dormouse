@@ -12,7 +12,6 @@ from dormouse.db.catalog import Catalog
 from dormouse.db.slugs import SYSTEM, UNCATEGORIZED
 from dormouse.notify.channels import feed_digests, stored_digest
 from dormouse.notify.render import ENVIRONMENT
-from dormouse.notify.system import succeeded
 from dormouse.server.atom import CONTENT_TYPE, MAX_ENTRIES, atom_feed
 from dormouse.server.security import ALLOWED_METHODS, require_viewer
 
@@ -87,26 +86,30 @@ def digest_page(request: Request, digest_id: int) -> HTMLResponse:
 
 @router.api_route("/healthz", methods=_METHODS)
 def healthz(request: Request) -> JSONResponse:
-    """Check health: 200 while the latest finished check succeeded, 503 otherwise.
+    """Check health: 503 before any check finished or while a whole source failed in the
+    latest one; ``degraded`` (still 200) when only some lookups failed.
 
-    Errors are reported as short codes (which sources failed), never as messages, which can
-    carry paths or URLs.
+    Failures are reported as source names, never as messages, which can carry paths or URLs.
     """
     runs = [r for r in StateStore(_engine(request)).runs(limit=50) if r.finished_at]
     last = runs[0] if runs else None
-    good = next((r for r in runs if succeeded(r)), None)
-    errors: list[str] = []
-    if last is not None and not succeeded(last):
-        errors = sorted(k for k, v in last.sources.items() if v == SourceStatus.FAILED)
-        if last.error:
-            errors.append("check")
-    healthy = last is not None and not errors
+    failed = sorted(k for k, v in last.sources.items() if v == SourceStatus.FAILED) if last else []
+    clean = next(
+        (r for r in runs if not r.error and SourceStatus.FAILED not in r.sources.values()), None
+    )
+    if last is None:
+        status = "never-checked"
+    elif failed:
+        status = "failing"
+    else:
+        status = "degraded" if last.error else "ok"
     body = {
-        "status": "ok" if healthy else ("never-checked" if last is None else "failing"),
+        "status": status,
         "last_check": last.finished_at.isoformat() if last and last.finished_at else None,
-        "last_success": good.finished_at.isoformat() if good and good.finished_at else None,
-        "failed": errors,
+        "last_success": clean.finished_at.isoformat() if clean and clean.finished_at else None,
+        "failed": failed,
     }
+    healthy = status in {"ok", "degraded"}
     return JSONResponse(
         body, status_code=200 if healthy else 503, headers={"cache-control": "no-store"}
     )

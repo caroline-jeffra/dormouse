@@ -22,7 +22,7 @@ from dormouse.db.catalog import Catalog
 from dormouse.db.models import ScheduleStateRow
 from dormouse.lock import LockHeldError
 from dormouse.notify.service import feeds
-from dormouse.notify.system import succeeded
+from dormouse.notify.system import completed
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +161,7 @@ class Scheduler:
 
     def _last_success(self) -> datetime | None:
         runs = StateStore(self._engine).runs(limit=50)
-        return next((r.finished_at for r in runs if succeeded(r)), None)
+        return next((r.finished_at for r in runs if completed(r)), None)
 
     def _state(self, job: str) -> ScheduleStateRow | None:
         with Session(self._engine, expire_on_commit=False) as session:
