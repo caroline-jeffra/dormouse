@@ -39,6 +39,8 @@ def parse_range(ecosystem: str, text: str) -> Range | None:
     """Parse a declared constraint of ``ecosystem``; ``None`` if not a range we understand."""
     if ecosystem == ECOSYSTEM_NPM:
         return semver.parse_range(text)
+    if ecosystem == ECOSYSTEM_PACKAGIST:
+        return composer.parse_range(text)
     return None
 
 
