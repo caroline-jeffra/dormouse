@@ -230,3 +230,28 @@ def test_old_identity_with_other_live_checkouts_is_kept_separate(catalog: Catalo
 def test_an_unchanged_identity_emits_no_warning(catalog: Catalog) -> None:
     _rename_setup(catalog)
     assert catalog.record_discovery("/code", [_found("/code/app")], now=T0) == []
+
+
+def test_a_checkout_repointed_to_a_fork_keeps_upstream_when_upstream_is_cloned_again(
+    tmp_path: Path,
+) -> None:
+    engine = open_engine(tmp_path / "d.db")
+    catalog = Catalog(engine)
+    catalog.record_discovery("/code", [_found("/code/a")], now=T0)
+    catalog.track(IDENTITY, category="active", now=T0)
+    store = SnapshotStore(engine)
+    store.save(_snapshot("left-pad"), now=T0)
+
+    warnings = catalog.record_discovery(
+        "/code", [_found("/code/a", identity=NEW), _found("/code/b")], now=T0
+    )
+
+    repos = {r.identity: r for r in catalog.list_repos()}
+    assert set(repos) == {IDENTITY, NEW}
+    upstream, fork = repos[IDENTITY], repos[NEW]
+    assert (upstream.tracked, upstream.category, upstream.path) == (True, "active", "/code/b")
+    assert [m.sha for m in store.history(IDENTITY)] == ["a" * 40]
+    assert (fork.tracked, fork.category, fork.path) == (False, None, "/code/a")
+    assert store.history(NEW) == []
+    assert [w.code for w in warnings] == ["identity-changed"]
+    assert "kept separate" in warnings[0].message

@@ -142,7 +142,13 @@ class Catalog:
     def _handle_identity_changes(
         session: Session, found: list[FoundRepo], warnings: list[SnapshotWarning]
     ) -> None:
-        """Re-key repos whose only live checkouts all report one new, unclaimed identity."""
+        """Re-key repos whose only live checkouts all report one new, unclaimed identity.
+
+        A repo whose old identity is still reported by another checkout in this discovery is
+        never re-keyed: that is a fork workflow (one checkout repointed, upstream cloned
+        again), and upstream keeps its tracking and history.
+        """
+        reported = {item.identity for item in found}
         changed: dict[int, list[FoundRepo]] = {}
         repos: dict[int, RepoRow] = {}
         for item in found:
@@ -170,7 +176,8 @@ class Catalog:
                 new is not None
                 and session.scalar(select(RepoRow.id).where(RepoRow.identity == new)) is not None
             )
-            rekey = new is not None and not taken and live <= moving
+            still_present = old in reported
+            rekey = new is not None and not taken and not still_present and live <= moving
             if rekey:
                 repo.identity = str(new)
                 session.flush()
@@ -179,6 +186,8 @@ class Catalog:
                     outcome = "re-keyed in place, category, tracking and history kept"
                 elif session.scalar(select(RepoRow.id).where(RepoRow.identity == item.identity)):
                     outcome = f"{item.identity} is already a separate repo, kept separate"
+                elif still_present and live <= moving:
+                    outcome = f"{old} is still present at another checkout, kept separate"
                 else:
                     outcome = f"{old} has other live checkouts, kept separate"
                 warnings.append(
