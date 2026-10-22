@@ -17,7 +17,15 @@ from dormouse.config import Settings, load_settings
 from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
 from dormouse.db.engine import open_engine
+from dormouse.db.findings import (
+    FindingStore,
+    FindingView,
+    SuppressionError,
+    SuppressionKind,
+)
+from dormouse.db.findings import NotFoundError as FindingNotFoundError
 from dormouse.gitio import GitTooOldError
+from dormouse.render import describe
 from dormouse.services import CheckResult, InventoryEntry, db_path, inventory, scan_tracked
 from dormouse.services import check as check_repos
 from dormouse.services import discover as discover_repos
@@ -30,8 +38,10 @@ TRUST_WARNING = (
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 repos_app = typer.Typer(no_args_is_help=True, help="Discover, list and track repos.")
 categories_app = typer.Typer(no_args_is_help=True, help="Repo categories.")
+ignore_app = typer.Typer(no_args_is_help=True, help="Hide a finding until something changes.")
 app.add_typer(repos_app, name="repos")
 app.add_typer(categories_app, name="categories")
+app.add_typer(ignore_app, name="ignore")
 
 
 @dataclass
@@ -330,3 +340,90 @@ def inventory_command(
         typer.echo("(no tracked repos)")
     for entry in entries:
         _print_snapshot(entry, show_all=show_all)
+
+
+def _finding_line(finding: FindingView) -> str:
+    flags = []
+    if finding.resolved_at is not None:
+        flags.append(f"resolved {finding.resolved_at:%Y-%m-%d}")
+    if finding.suppressed_by is not None:
+        hidden = finding.suppressed_by
+        until = f" until {hidden.until:%Y-%m-%d}" if hidden.until else ""
+        flags.append(f"{hidden.kind}{until}")
+    suffix = f" [{'; '.join(flags)}]" if flags else ""
+    return (
+        f"#{finding.id}\t{finding.severity}\t{finding.type}\t{finding.repo}\t"
+        f"{describe(finding)}{suffix}"
+    )
+
+
+@app.command("findings")
+def findings_command(
+    ctx: typer.Context,
+    *,
+    repo: Annotated[str | None, typer.Option("--repo", help="One repo (identity or path).")] = None,
+    suppressed: Annotated[
+        bool, typer.Option("--suppressed", help="Only findings hidden by a suppression.")
+    ] = False,
+    show_all: Annotated[
+        bool, typer.Option("--all", help="Include resolved findings and suppressed ones.")
+    ] = False,
+) -> None:
+    """List open findings (suppressed ones are hidden unless asked for)."""
+    rt = runtime(ctx)
+    identity = _resolve_ref(Catalog(rt.engine), repo) if repo else None
+    found = FindingStore(rt.engine).findings(
+        identity=identity, include_resolved=show_all, now=datetime.now(UTC)
+    )
+    if suppressed:
+        found = [f for f in found if f.suppressed_by is not None and f.open]
+    elif not show_all:
+        found = [f for f in found if f.suppressed_by is None]
+    if not found:
+        typer.echo("(no findings)")
+    for finding in found:
+        typer.echo(_finding_line(finding))
+
+
+def _suppress(ctx: typer.Context, finding_id: int, kind: SuppressionKind, days: int | None) -> None:
+    store = FindingStore(runtime(ctx).engine)
+    try:
+        store.suppress(finding_id, kind, now=datetime.now(UTC), days=days)
+    except FindingNotFoundError as exc:
+        typer.echo(f"error: no finding #{finding_id}", err=True)
+        raise typer.Exit(1) from exc
+    except SuppressionError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command("snooze")
+def snooze_command(ctx: typer.Context, finding_id: int, days: int) -> None:
+    """Hide a finding for DAYS days (30 or 90 are typical)."""
+    _suppress(ctx, finding_id, SuppressionKind.SNOOZE, days)
+    typer.echo(f"snoozed #{finding_id} for {days} days")
+
+
+@ignore_app.command("version")
+def ignore_version_command(ctx: typer.Context, finding_id: int) -> None:
+    """Hide a finding until a newer target version or another advisory appears."""
+    _suppress(ctx, finding_id, SuppressionKind.IGNORE_VERSION, None)
+    typer.echo(f"ignoring #{finding_id} until something new appears")
+
+
+@ignore_app.command("package")
+def ignore_package_command(ctx: typer.Context, finding_id: int) -> None:
+    """Hide every finding about this finding's package in its repo, for good."""
+    _suppress(ctx, finding_id, SuppressionKind.IGNORE_PACKAGE, None)
+    typer.echo(f"ignoring the package of #{finding_id} in its repo")
+
+
+@app.command("unsuppress")
+def unsuppress_command(ctx: typer.Context, finding_id: int) -> None:
+    """Remove every suppression hiding a finding."""
+    try:
+        removed = FindingStore(runtime(ctx).engine).unsuppress(finding_id)
+    except FindingNotFoundError as exc:
+        typer.echo(f"error: no finding #{finding_id}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"removed {removed} suppression(s) from #{finding_id}")
