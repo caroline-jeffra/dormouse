@@ -68,6 +68,7 @@ class FindingView:
     changed_at: datetime
     change_summary: str | None
     suppressed_by: Suppression | None
+    tracked: bool = True
 
     @property
     def open(self) -> bool:
@@ -242,17 +243,24 @@ class FindingStore:
     def findings(
         self, *, identity: str | None = None, include_resolved: bool = False, now: datetime
     ) -> list[FindingView]:
-        """Findings with the suppression (if any) currently hiding each one."""
+        """Findings with the suppression (if any) currently hiding each one.
+
+        Untracked repos keep their findings (tracking again restores them) but are left out
+        unless ``identity`` names one.
+        """
         with Session(self._engine) as session:
-            query = select(FindingRow, RepoRow.identity).join(
+            query = select(FindingRow, RepoRow.identity, RepoRow.tracked).join(
                 RepoRow, RepoRow.id == FindingRow.repo_id
             )
             if identity is not None:
                 query = query.where(RepoRow.identity == identity)
+            else:
+                query = query.where(RepoRow.tracked.is_(True))
             if not include_resolved:
                 query = query.where(FindingRow.resolved_at.is_(None))
             views = []
-            for row, repo in session.execute(query.order_by(RepoRow.identity, FindingRow.id)):
+            ordered = query.order_by(RepoRow.identity, FindingRow.id)
+            for row, repo, tracked in session.execute(ordered):
                 hiding = next(
                     (
                         s
@@ -261,11 +269,13 @@ class FindingStore:
                     ),
                     None,
                 )
-                views.append(_view(row, repo, hiding))
+                views.append(_view(row, repo, hiding, tracked=tracked))
             return views
 
 
-def _view(row: FindingRow, repo: str, hiding: SuppressionRow | None) -> FindingView:
+def _view(
+    row: FindingRow, repo: str, hiding: SuppressionRow | None, *, tracked: bool
+) -> FindingView:
     details = {k: v for k, v in row.details.items() if k != _MATERIAL}
     return FindingView(
         id=row.id,
@@ -287,4 +297,5 @@ def _view(row: FindingRow, repo: str, hiding: SuppressionRow | None) -> FindingV
             if hiding
             else None
         ),
+        tracked=tracked,
     )

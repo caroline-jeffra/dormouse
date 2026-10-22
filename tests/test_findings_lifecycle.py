@@ -25,9 +25,9 @@ DAY = timedelta(days=1)
 @pytest.fixture
 def engine(tmp_path: Path) -> Engine:
     engine = open_engine(tmp_path / "d.db")
-    Catalog(engine).record_discovery(
-        "/code", [FoundRepo(REPO, "app", None, "/code/app", None)], now=T0
-    )
+    catalog = Catalog(engine)
+    catalog.record_discovery("/code", [FoundRepo(REPO, "app", None, "/code/app", None)], now=T0)
+    catalog.track(REPO, category="work", now=T0)
     return engine
 
 
@@ -284,3 +284,18 @@ def test_rows_stored_with_severity_in_their_material_stay_quiet_and_ignored(
     [after] = store.findings(now=T0 + DAY)
     assert after.changed_at == T0
     assert after.suppressed_by is not None
+
+
+def test_untracked_repos_findings_are_hidden_but_kept(engine: Engine) -> None:
+    store = FindingStore(engine)
+    store.apply(REPO, _result(_candidate()), now=T0)
+    Catalog(engine).untrack(REPO)
+    assert store.findings(now=T0) == []
+    [kept] = store.findings(identity=REPO, now=T0)
+    assert (kept.open, kept.tracked) == (True, False)
+    Catalog(engine).track(REPO, category="work", now=T0 + DAY)
+    changes = store.apply(REPO, _result(_candidate(), _candidate("npm|vue")), now=T0 + DAY)
+    assert changes == Changes(opened=1, unchanged=1)
+    by_key = {f.key: f for f in store.findings(now=T0 + DAY)}
+    assert by_key["npm|axios"].tracked is True
+    assert by_key["npm|vue"].baseline is False
