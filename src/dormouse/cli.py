@@ -26,6 +26,7 @@ from dormouse.db.findings import (
 from dormouse.db.findings import NotFoundError as FindingNotFoundError
 from dormouse.gitio import GitTooOldError
 from dormouse.render import describe
+from dormouse.report import Reporter
 from dormouse.services import CheckResult, InventoryEntry, db_path, inventory, scan_tracked
 from dormouse.services import check as check_repos
 from dormouse.services import discover as discover_repos
@@ -427,3 +428,15 @@ def unsuppress_command(ctx: typer.Context, finding_id: int) -> None:
         typer.echo(f"error: no finding #{finding_id}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"removed {removed} suppression(s) from #{finding_id}")
+
+
+@app.command("report")
+def report_command(
+    ctx: typer.Context,
+    *,
+    repo: Annotated[str | None, typer.Option("--repo", help="One repo (identity or path).")] = None,
+) -> None:
+    """Per-repo state: security, end of life and drift, outdated packages, coverage."""
+    rt = runtime(ctx)
+    identity = _resolve_ref(Catalog(rt.engine), repo) if repo else None
+    typer.echo(Reporter(rt.engine, rt.settings).report(identity, now=datetime.now(UTC)), nl=False)
