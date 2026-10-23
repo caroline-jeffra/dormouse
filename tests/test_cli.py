@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import sys
 from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from dormouse.db.engine import open_engine
 from dormouse.db.models import DigestRow, FindingRow, NoticeRow, RepoRow
 from dormouse.gitio import GitError, GitRepo
 from dormouse.lock import run_lock
+from dormouse.progress import DotProgress
 from dormouse.services import check, digest
 from tests.conftest import commit_files, fake_origin, git
 
@@ -349,6 +351,39 @@ def test_check_scans_then_looks_up_tracked_dependencies(npm_root: Path) -> None:
     assert "checked 1 packages, 1 versions against OSV, 0 images" in result.stdout
     assert "coverage: checked 1" in result.stdout
     assert "registries ok" in result.stdout
+
+
+def test_check_reports_each_stage_on_stderr_when_it_is_a_terminal(
+    npm_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    monkeypatch.setattr("dormouse.cli._progress", lambda: DotProgress(sys.stderr))
+    with respx.mock as router:
+        _mock_world(router)
+        result = runner.invoke(app, ["check"])
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines()[:9] == [
+        "discovering repos ... done",
+        "scanning 1 repos . done",
+        "looking up end of life ... done",
+        "looking up 1 packages . done",
+        "checking 1 versions against OSV . done",
+        "fetching 0 advisories ... done",
+        "looking up 0 images ... done",
+        "diffing 1 repos . done",
+        "publishing ... done",
+    ]
+    assert "discovering" not in result.stdout
+
+
+def test_check_shows_no_progress_when_stderr_is_not_a_terminal(npm_root: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    with respx.mock as router:
+        _mock_world(router)
+        result = runner.invoke(app, ["check"])
+    assert "discovering" not in result.output
 
 
 def test_check_no_scan_uses_stored_snapshots_and_fails_on_lookup_errors(npm_root: Path) -> None:
