@@ -236,3 +236,20 @@ def test_a_bare_yaml_off_means_off(tmp_path: Path) -> None:
     settings = load_settings(cfg)
     assert settings.schedule.immediate_min_severity == "off"
     assert (settings.policy.bumps.constraint, settings.policy.bumps.lockfile) == ("off", "off")
+
+
+@pytest.mark.parametrize("host", ["localhost:8080", "http://localhost", "::1", "", "a/b"])
+def test_allowed_hosts_must_be_bare_names(tmp_path: Path, host: str) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text(f"server: {{allowed_hosts: ['{host}']}}\n")
+    with pytest.raises(ValidationError, match="bare host names"):
+        load_settings(cfg)
+
+
+def test_mount_host_paths_expand_the_home_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text("mounts: [{host_path: ~/code, container_path: /host/code}]\n")
+    assert load_settings(cfg).mounts[0].host_path == tmp_path / "code"

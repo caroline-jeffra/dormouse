@@ -1,0 +1,11 @@
+{% extends "page.html.j2" %}
+{% set title = "Feeds" %}
+{% block content %}
+<h1 style="font-size:20px;margin:0 0 12px">Feeds</h1>
+<p style="margin:0 0 12px">Subscribe in a feed reader:</p>
+<ul style="margin:0 0 0 1.2em;padding:0">
+{% for name, path in feeds %}
+<li style="margin:4px 0"><a href="{{ path }}" style="color:#2471a3">{{ name }}</a> <code style="color:#5d6d7e">{{ base_url }}{{ path }}</code></li>
+{% endfor %}
+</ul>
+{% endblock %}
