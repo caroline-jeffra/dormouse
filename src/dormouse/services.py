@@ -25,6 +25,7 @@ from dormouse.notify.render import Rendered
 from dormouse.notify.service import Notifier
 from dormouse.parallel import Failed, iter_isolated
 from dormouse.policy import activity_mode, effective_policy
+from dormouse.progress import NoProgress, Progress
 from dormouse.sources.base import Discovery, RepoSource
 from dormouse.sources.local import LocalMountSource
 
@@ -116,8 +117,10 @@ def scan_tracked(
     engine: Engine,
     source: RepoSource | None = None,
     now: datetime | None = None,
+    progress: Progress | None = None,
 ) -> ScanReport:
     """Scan every tracked repo; one repo's failure never stops the others."""
+    progress = progress or NoProgress()
     require_git_version()
     now = now or datetime.now(UTC)
     src = _source(settings, source)
@@ -134,6 +137,7 @@ def scan_tracked(
         else:
             to_scan.append((repo, repo.path))
 
+    progress.stage(f"scanning {len(to_scan)} repos", total=len(to_scan))
     # Git and parsing run on worker threads; every database write below stays on this one.
     # Each repo is saved as soon as it finishes, so an interrupted scan keeps what it did.
     outcomes = iter_isolated(
@@ -160,6 +164,8 @@ def scan_tracked(
         else:
             report.scanned += 1
             report.changed += int(result.changed)
+        progress.advance()
+    progress.done()
     report.failed.sort()
     return report
 
@@ -209,13 +215,14 @@ class CheckResult:
         return not (scan_failed or self.discover_failed or self.check.failed)
 
 
-def check(
+def check(  # noqa: PLR0913  (keyword-only knobs, all injectable for tests)
     *,
     settings: Settings,
     engine: Engine,
     scan: bool = True,
     client: HttpClient | None = None,
     now: datetime | None = None,
+    progress: Progress | None = None,
 ) -> CheckResult:
     """Re-discover the scan directories, scan tracked repos, look up their dependencies, diff
     them into findings and publish what is new (baselines, alerts, system news).
@@ -224,40 +231,38 @@ def check(
     ``LockHeldError`` when another check or digest run is in progress.
     """
     now = now or datetime.now(UTC)
+    progress = progress or NoProgress()
     with run_lock(settings.data_dir):
-        return _check(settings=settings, engine=engine, scan=scan, client=client, now=now)
-
-
-def _check(
-    *, settings: Settings, engine: Engine, scan: bool, client: HttpClient | None, now: datetime
-) -> CheckResult:
-    catalog = Catalog(engine)
-    discover_failed: list[tuple[str, str]] = []
-    scan_report = None
-    if scan:
-        for found in rediscover(settings=settings, engine=engine, now=now):
-            discover_failed.extend(found.failed)
-        scan_report = scan_tracked(settings=settings, engine=engine, now=now)
-    snapshots = SnapshotStore(engine)
-    usages = [u for r in catalog.list_repos(tracked=True) for u in snapshots.usages(r.identity)]
-    owned = client is None
-    client = client or http_client(settings)
-    try:
-        checker = Checker(
-            store=StateStore(engine),
-            client=client,
-            workers=settings.check_workers,
-            osv_ttl=settings.check_cache_ttl,
-        )
-        report = checker.run(usages, now=now)
-    finally:
-        if owned:
-            client.close()
-    result = CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)
-    skip = set(scan_report.missing) | {i for i, _ in scan_report.failed} if scan_report else set()
-    _diff_tracked(result, settings=settings, engine=engine, skip=skip, now=now)
-    result.published = dict(Notifier(engine, settings).after_check(now=now).counts)
-    return result
+        catalog = Catalog(engine)
+        discover_failed: list[tuple[str, str]] = []
+        scan_report = None
+        if scan:
+            progress.stage("discovering repos")
+            for found in rediscover(settings=settings, engine=engine, now=now):
+                discover_failed.extend(found.failed)
+            progress.done()
+            scan_report = scan_tracked(settings=settings, engine=engine, now=now, progress=progress)
+        snapshots = SnapshotStore(engine)
+        usages = [u for r in catalog.list_repos(tracked=True) for u in snapshots.usages(r.identity)]
+        owned = client is None
+        client = client or http_client(settings)
+        try:
+            checker = Checker(
+                store=StateStore(engine),
+                client=client,
+                workers=settings.check_workers,
+                osv_ttl=settings.check_cache_ttl,
+            )
+            report = checker.run(usages, now=now, progress=progress)
+        finally:
+            if owned:
+                client.close()
+        result = CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)
+        _diff_tracked(result, settings=settings, engine=engine, now=now, progress=progress)
+        progress.stage("publishing")
+        result.published = dict(Notifier(engine, settings).after_check(now=now).counts)
+        progress.done()
+        return result
 
 
 def digest(
@@ -282,10 +287,12 @@ def _diff_tracked(
     *,
     settings: Settings,
     engine: Engine,
-    skip: set[str],
     now: datetime,
+    progress: Progress,
 ) -> None:
     """Diff each tracked repo with a snapshot; a repo that failed or vanished keeps its findings."""
+    scanned = result.scan
+    skip = set(scanned.missing) | {i for i, _ in scanned.failed} if scanned else set()
     state = StateStore(engine)
     snapshots = SnapshotStore(engine)
     findings = FindingStore(engine)
@@ -294,9 +301,11 @@ def _diff_tracked(
     public = public_packages(usages) | {
         (p.ecosystem, p.name) for p in state.packages() if p.status == TargetStatus.OK
     }
+    progress.stage(f"diffing {len(tracked)} repos", total=len(tracked))
     for repo in tracked:
         snapshot = snapshots.latest(repo.identity)
         if snapshot is None or repo.identity in skip:
+            progress.advance()
             continue
         policy = effective_policy(settings, repo.identity)
         ctx = RepoContext(
@@ -311,3 +320,5 @@ def _diff_tracked(
         diff = diff_repo(ctx)
         result.notes.extend(f"{repo.identity}: {note}" for note in diff.notes)
         result.findings[repo.identity] = findings.apply(repo.identity, diff, now=now)
+        progress.advance()
+    progress.done()

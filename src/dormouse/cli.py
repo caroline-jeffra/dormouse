@@ -3,9 +3,10 @@
 import json
 import logging
 import os
+import sys
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version as _pkg_version
@@ -31,6 +32,7 @@ from dormouse.db.findings import NotFoundError as FindingNotFoundError
 from dormouse.db.slugs import UNCATEGORIZED
 from dormouse.gitio import GitTooOldError, require_git_version
 from dormouse.lock import LockHeldError
+from dormouse.progress import DotProgress, NoProgress
 from dormouse.render import describe
 from dormouse.report import Reporter
 from dormouse.scheduler import Scheduler
@@ -234,8 +236,10 @@ def scan(ctx: typer.Context) -> None:
     exhaust memory.
     """
     rt = runtime(ctx)
-    with _git_guard():
-        report = scan_tracked(settings=rt.settings, engine=rt.engine, now=datetime.now(UTC))
+    with _git_guard(), closing(_progress()) as progress:
+        report = scan_tracked(
+            settings=rt.settings, engine=rt.engine, now=datetime.now(UTC), progress=progress
+        )
     typer.echo(
         f"scanned {report.scanned} repos ({report.changed} changed), "
         f"{len(report.missing)} missing, {len(report.failed)} failed"
@@ -286,6 +290,11 @@ def _print_check(result: CheckResult) -> None:
         typer.echo(f"failed: {target}: {message}", err=True)
 
 
+def _progress() -> DotProgress | NoProgress:
+    """Stage-by-stage progress on stderr, only when a person is watching a terminal."""
+    return DotProgress(sys.stderr) if sys.stderr.isatty() else NoProgress()
+
+
 @app.command("check")
 def check_command(
     ctx: typer.Context,
@@ -299,9 +308,13 @@ def check_command(
     Only package names whose origin is the public registry are sent to registries and OSV.
     """
     rt = runtime(ctx)
-    with _git_guard(), _lock_guard():
+    with _git_guard(), _lock_guard(), closing(_progress()) as progress:
         result = check_repos(
-            settings=rt.settings, engine=rt.engine, scan=not no_scan, now=datetime.now(UTC)
+            settings=rt.settings,
+            engine=rt.engine,
+            scan=not no_scan,
+            now=datetime.now(UTC),
+            progress=progress,
         )
     _print_check(result)
     if not result.ok:
