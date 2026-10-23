@@ -50,7 +50,7 @@ def test_serve_binds_localhost_and_runs_the_scheduler_in_the_lifespan(
     monkeypatch.setattr(Scheduler, "stop", stop)
     result = runner.invoke(app, ["serve"])
     assert result.exit_code == 0, result.output
-    assert (seen["host"], seen["port"], seen["workers"]) == ("127.0.0.1", 8080, 1)
+    assert (seen["host"], seen["port"], seen["workers"]) == ("127.0.0.1", 8573, 1)
     assert (seen["proxy_headers"], seen["server_header"]) == (False, False)
     assert seen["livez"] == 200
     assert started == [True, False]

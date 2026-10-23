@@ -33,9 +33,9 @@ ENV PATH=/app/.venv/bin:$PATH \
     DORMOUSE_CONFIG=/config/dormouse.yml
 USER dormouse
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 8573
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8080/livez', headers={'Host': 'localhost'}), timeout=4)"]
+    CMD ["python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8573/livez', headers={'Host': 'localhost'}), timeout=4)"]
 ENTRYPOINT ["tini", "--"]
 # 0.0.0.0 inside the container is reachable only through the 127.0.0.1 publish in compose.yml.
 CMD ["dormouse", "serve", "--host", "0.0.0.0"]

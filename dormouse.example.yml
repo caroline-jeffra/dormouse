@@ -64,8 +64,8 @@ schedule:
 # `dormouse serve`. Keep it on 127.0.0.1; only Host headers in allowed_hosts are answered.
 server:
   host: 127.0.0.1
-  port: 8080
-  base_url: http://localhost:8080
+  port: 8573
+  base_url: http://localhost:8573
   allowed_hosts: [localhost, 127.0.0.1, "[::1]"]
 
 # Where digests go. The Atom feed is the only channel in v1; filters are optional.

@@ -37,7 +37,7 @@ Each category has its own feed; system news has the `system` feed. Digests with 
 
 ## Feeds and the server
 
-`dormouse serve` listens on `127.0.0.1:8080` and runs the scheduler: a check on `schedule.check`, and each category's digest on `schedule.digest` (five-field crons in `schedule.timezone`). It is sleep-safe: a laptop that slept through several slots runs each missed job once on wake, the check first. A failed check is retried three times, 15 minutes apart.
+`dormouse serve` listens on `127.0.0.1:8573` and runs the scheduler: a check on `schedule.check`, and each category's digest on `schedule.digest` (five-field crons in `schedule.timezone`). It is sleep-safe: a laptop that slept through several slots runs each missed job once on wake, the check first. A failed check is retried three times, 15 minutes apart.
 
 | Path | Serves |
 |---|---|
@@ -59,7 +59,7 @@ docker compose exec dormouse dormouse repos discover "$HOME/code"   # host paths
 docker compose exec dormouse dormouse repos track <repo> --category <name>
 ```
 
-The image runs as uid 10001 on Debian trixie (git 2.47). `compose.yml` mounts `~/code` read-only, keeps the database and HTTP cache in the `dormouse-data` volume, and publishes port 8080 on `127.0.0.1` only; inside the container the server binds `0.0.0.0`, which is safe only because of that publish. The container has no repo credentials and never fetches.
+The image runs as uid 10001 on Debian trixie (git 2.47). `compose.yml` mounts `~/code` read-only, keeps the database and HTTP cache in the `dormouse-data` volume, and publishes port 8573 on `127.0.0.1` only (set `DORMOUSE_PORT` to publish another host port, and match `server.base_url` so feed links point at it); inside the container the server binds `0.0.0.0`, which is safe only because of that publish. The container has no repo credentials and never fetches.
 
 **Only track repos you trust**, in Docker as anywhere: Dormouse parses whatever they commit. Linked worktrees and submodules whose `.git` files point at host paths cannot be read inside the container.
 
