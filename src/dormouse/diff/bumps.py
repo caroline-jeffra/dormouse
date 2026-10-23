@@ -13,6 +13,7 @@ from dormouse.check.models import PackageState, Severity, TargetStatus
 from dormouse.contract.snapshot import Usage
 from dormouse.diff.model import Candidate, DiffResult, FindingType, RepoContext, subject_key
 from dormouse.policy import ActivityMode, is_ignored
+from dormouse.urls import safe_url
 from dormouse.versions import Version, bump_level, parse_range, parse_version
 
 REFRESH_COMMANDS = {
@@ -90,7 +91,8 @@ def constraint_bumps(ctx: RepoContext) -> DiffResult:
                     "level": level,
                     "majors_behind": max(0, latest.major - current.major),
                     "manifest": usage.manifest_path,
-                    "link": state.repository_url or REGISTRY_PAGES[ecosystem].format(name),
+                    "link": safe_url(state.repository_url)
+                    or REGISTRY_PAGES[ecosystem].format(name),
                     "abandoned": state.abandoned,
                 },
                 material=frozenset({f"latest:{latest.text}"}),

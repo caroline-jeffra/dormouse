@@ -62,9 +62,9 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Engine:
     monkeypatch.setenv("DORMOUSE_DATA_DIR", str(data))
     monkeypatch.delenv("DORMOUSE_CONFIG", raising=False)
     engine = open_engine(data / "dormouse.db")
-    Catalog(engine).record_discovery(
-        "/code", [FoundRepo(REPO, "app", None, "/code/app", None)], now=T0
-    )
+    catalog = Catalog(engine)
+    catalog.record_discovery("/code", [FoundRepo(REPO, "app", None, "/code/app", None)], now=T0)
+    catalog.track(REPO, category="work", now=T0)
     FindingStore(engine).apply(REPO, DiffResult(produced=[VULN, BUMP, LOCKFILE]), now=T0)
     return engine
 
@@ -116,3 +116,11 @@ def test_findings_can_filter_by_repo_and_include_resolved(engine: Engine) -> Non
     everything = runner.invoke(app, ["findings", "--all"]).stdout
     assert "resolved" in everything
     assert runner.invoke(app, ["findings", "--repo", "nope"]).exit_code == 1
+
+
+def test_untracked_repos_are_listed_only_when_named(engine: Engine) -> None:
+    Catalog(engine).untrack(REPO)
+    assert runner.invoke(app, ["findings"]).output == "(no findings)\n"
+    named = runner.invoke(app, ["findings", "--repo", REPO]).output.splitlines()
+    assert len(named) == 3
+    assert all(line.endswith("[untracked]") for line in named)

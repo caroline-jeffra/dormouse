@@ -86,6 +86,10 @@ class RepoRow(Base):
     last_scanned_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     findings_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     """Last time findings were diffed for this repo; None until its first (baseline) check."""
+    baseline_pending: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )
+    """Subjects the baseline check could not evaluate, by when: they open as baseline later."""
 
 
 class LocationRow(Base):

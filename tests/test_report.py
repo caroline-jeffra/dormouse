@@ -222,3 +222,38 @@ def test_unscanned_and_untracked(engine: Engine, tmp_path: Path) -> None:
     )
     text = Reporter(other, Settings()).report(REPO, now=NOW)
     assert text == f"== {REPO} [-]\n  (not scanned yet)\n"
+
+
+def test_an_unsafe_stored_link_is_not_printed(tmp_path: Path) -> None:
+    engine = open_engine(tmp_path / "d.db")
+    catalog = Catalog(engine)
+    catalog.record_discovery("/code", [FoundRepo(REPO, "app", None, "/code/app", None)], now=T0)
+    catalog.track(REPO, category="work", now=T0)
+    SnapshotStore(engine).save(
+        Snapshot(
+            producer=Producer(name="dormouse", version="0.1.0"),
+            repo=RepoInfo(
+                identity=REPO, remote_url=None, ref_name="origin/main", ref_rung=RefRung.ORIGIN_HEAD
+            ),
+            sha="0" * 40,
+            last_commit_at=T0,
+            last_fetch_at=T0,
+            scanned_at=NOW,
+            manifests=[],
+            usages=[],
+        ),
+        now=NOW,
+    )
+    bump = next(c for c in FINDINGS if c.type == FindingType.BUMP_CONSTRAINT)
+    stored = Candidate(
+        type=bump.type,
+        key=bump.key,
+        severity=bump.severity,
+        ecosystem=bump.ecosystem,
+        name=bump.name,
+        details={**bump.details, "link": "javascript:alert(1)"},
+    )
+    FindingStore(engine).apply(REPO, DiffResult(produced=[stored]), now=NOW)
+    text = Reporter(engine, Settings()).report(REPO, now=NOW)
+    assert "vue 2.7.0 -> 3.5.0" in text
+    assert "javascript" not in text

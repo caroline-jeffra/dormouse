@@ -20,6 +20,7 @@ from dormouse.db.findings import FindingStore, FindingView
 from dormouse.db.snapshots import SnapshotStore
 from dormouse.policy import activity_mode, effective_policy
 from dormouse.render import describe
+from dormouse.urls import safe_url
 
 TOP_BUMPS = 5
 _ORDER = ("critical", "high", "moderate", "low")
@@ -136,7 +137,8 @@ class Reporter:
             f"{len(bumps)} constraint bump{'' if len(bumps) == 1 else 's'}"
             + (f"; top {min(TOP_BUMPS, len(bumps))}:" if bumps else ""),
             *(
-                f"  {describe(f)}" + (f" <{f.details['link']}>" if f.details.get("link") else "")
+                f"  {describe(f)}"
+                + (f" <{link}>" if (link := safe_url(f.details.get("link"))) else "")
                 for f in sorted(bumps, key=lambda f: -f.details["majors_behind"])[:TOP_BUMPS]
             ),
             *(describe(f) for f in by_type["bump-lockfile"]),

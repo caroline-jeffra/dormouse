@@ -363,6 +363,8 @@ def _finding_line(finding: FindingView) -> str:
         hidden = finding.suppressed_by
         until = f" until {hidden.until:%Y-%m-%d}" if hidden.until else ""
         flags.append(f"{hidden.kind}{until}")
+    if not finding.tracked:
+        flags.append("untracked")
     suffix = f" [{'; '.join(flags)}]" if flags else ""
     return (
         f"#{finding.id}\t{finding.severity}\t{finding.type}\t{finding.repo}\t"
