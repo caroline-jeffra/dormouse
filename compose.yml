@@ -1,11 +1,11 @@
-# docker compose up -d   then subscribe to http://localhost:8080/feed.xml
+# docker compose up -d   then subscribe to http://localhost:8573/feed.xml (or your DORMOUSE_PORT)
 # Only track repos you trust: see the README.
 services:
   dormouse:
     build: .
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8080:8080"   # never expose it beyond this machine: there is no login
+      - "127.0.0.1:${DORMOUSE_PORT:-8573}:8573"   # never expose it beyond this machine: there is no login
     volumes:
       - ${HOME}/code:/host/code:ro             # repos are read, never written
       - ./dormouse.yml:/config/dormouse.yml:ro  # must be readable by uid 10001 (0644)

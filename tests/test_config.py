@@ -165,8 +165,8 @@ def test_schedule_server_and_channel_defaults(
     assert settings.schedule.immediate_min_severity == Severity.CRITICAL
     assert (settings.schedule.publish_empty, settings.schedule.downtime_hours) == (False, 48)
     assert settings.server.host == "127.0.0.1"
-    assert settings.server.port == 8080
-    assert settings.server.base_url == "http://localhost:8080"
+    assert settings.server.port == 8573
+    assert settings.server.base_url == "http://localhost:8573"
     assert settings.server.allowed_hosts == ["localhost", "127.0.0.1", "[::1]"]
     [channel] = settings.channels
     assert (channel.type, channel.categories, channel.kinds, channel.min_severity) == (

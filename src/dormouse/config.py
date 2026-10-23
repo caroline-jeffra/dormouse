@@ -128,8 +128,8 @@ class Schedule(_Block):
 
 class Server(_Block):
     host: str = "127.0.0.1"
-    port: int = Field(default=8080, ge=1, le=65535)
-    base_url: str = "http://localhost:8080"
+    port: int = Field(default=8573, ge=1, le=65535)
+    base_url: str = "http://localhost:8573"
     """Where feed readers reach Dormouse; used for links inside the feeds."""
     allowed_hosts: list[str] = Field(
         default_factory=lambda: ["localhost", "127.0.0.1", "[::1]"], min_length=1

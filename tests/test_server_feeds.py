@@ -75,7 +75,7 @@ def test_category_feed(web: TestClient) -> None:
     assert root.findtext("a:updated", namespaces=NS) == "2026-06-01T10:00:00Z"
     self_link = root.find("a:link[@rel='self']", NS)
     assert self_link is not None
-    assert self_link.get("href") == "http://localhost:8080/feed/client-work.xml"
+    assert self_link.get("href") == "http://localhost:8573/feed/client-work.xml"
     entries = root.findall("a:entry", NS)
     assert [e.findtext("a:title", namespaces=NS) for e in entries] == [
         'second <script>"',
@@ -85,7 +85,7 @@ def test_category_feed(web: TestClient) -> None:
     assert newest.findtext("a:id", namespaces=NS) == "tag:dormouse,2026:digest/3"
     link = newest.find("a:link[@rel='alternate']", NS)
     assert link is not None
-    assert link.get("href") == "http://localhost:8080/digests/3"
+    assert link.get("href") == "http://localhost:8573/digests/3"
     content = newest.find("a:content", NS)
     assert content is not None
     assert content.get("type") == "html"
