@@ -7,7 +7,7 @@ Suppressions never change findings: they filter what is shown, so removing one r
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -71,6 +71,11 @@ class FindingView:
     change_summary: str | None
     suppressed_by: Suppression | None
     tracked: bool = True
+    published_at: datetime | None = None
+    """When a digest last carried it (set by the notify stage)."""
+    resolution_published_at: datetime | None = None
+    snooze_ended_at: datetime | None = None
+    """The end of the latest snooze that has already run out: it is news again after that."""
 
     @property
     def open(self) -> bool:
@@ -312,15 +317,15 @@ class FindingStore:
             views = []
             ordered = query.order_by(RepoRow.identity, FindingRow.id)
             for row, repo, tracked in session.execute(ordered):
-                hiding = next(
-                    (
-                        s
-                        for s in self._matching(session, row, include_package=True)
-                        if self._active(s, row, now)
-                    ),
-                    None,
-                )
-                views.append(_view(row, repo, hiding, tracked=tracked))
+                matching = list(self._matching(session, row, include_package=True))
+                hiding = next((s for s in matching if self._active(s, row, now)), None)
+                ended = [
+                    s.until
+                    for s in matching
+                    if s.kind == SuppressionKind.SNOOZE and s.until is not None and s.until <= now
+                ]
+                view = _view(row, repo, hiding, tracked=tracked)
+                views.append(replace(view, snooze_ended_at=max(ended, default=None)))
             return views
 
 
@@ -349,4 +354,6 @@ def _view(
             else None
         ),
         tracked=tracked,
+        published_at=row.published_at,
+        resolution_published_at=row.resolution_published_at,
     )

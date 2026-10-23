@@ -12,6 +12,7 @@ from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from dormouse.db.catalog import Catalog, FoundRepo
 from dormouse.db.engine import MIGRATIONS_DIR, make_engine, migrate, open_engine
 from dormouse.db.models import Base, RepoRow, SnapshotRow, UsageRow
 
@@ -226,3 +227,35 @@ def test_concurrent_first_opens_serialise_instead_of_racing(tmp_path: Path) -> N
         engines = list(pool.map(lambda _: open_engine(path), range(4)))
     with engines[0].connect() as conn:
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
+
+
+def test_0006_backfills_unique_category_slugs_and_keeps_data(tmp_path: Path) -> None:
+    db = tmp_path / "d.db"
+    engine = make_engine(db)
+    migrate(engine, revision="0005")
+    with engine.begin() as conn:
+        for name in ["Work", "work!", "System", "", "uncategorized"]:
+            conn.execute(text("INSERT INTO categories (name) VALUES (:n)"), {"n": name})
+        conn.execute(
+            text(
+                "INSERT INTO repos (identity, name, tracked, category_id, first_seen_at) "
+                "VALUES ('h/o/r', 'r', 1, 1, '2024-01-01 00:00:00')"
+            )
+        )
+    migrate(engine)
+    with engine.connect() as conn:
+        slugs = conn.execute(text("SELECT name, slug FROM categories ORDER BY id")).all()
+        repo = conn.execute(text("SELECT category_id, introduced_at FROM repos")).one()
+    assert [s for _, s in slugs] == ["work", "work-2", "system-2", "category", "uncategorized-2"]
+    assert tuple(repo) == (1, None)
+
+
+def test_new_categories_get_unique_slugs(tmp_path: Path) -> None:
+    engine = open_engine(tmp_path / "d.db")
+    catalog = Catalog(engine)
+    found = [FoundRepo(f"h/o/{n}", n, None, f"/c/{n}", None) for n in ("a", "b")]
+    catalog.record_discovery("/c", found, now=NOW)
+    catalog.track("h/o/a", category="System", now=NOW)
+    catalog.track("h/o/b", category="system!", now=NOW)
+    assert {c.slug for c in catalog.list_categories()} == {"system-2", "system-3"}
+    assert {r.category_slug for r in catalog.list_repos()} == {"system-2", "system-3"}

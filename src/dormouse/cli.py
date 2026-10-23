@@ -17,7 +17,7 @@ from sqlalchemy import Engine
 from dormouse.config import Settings, load_settings
 from dormouse.contract.snapshot import Scope, Usage
 from dormouse.db.catalog import Catalog, NotFoundError, RepoSummary
-from dormouse.db.engine import open_engine
+from dormouse.db.engine import NotMigratedError, open_engine, open_readonly
 from dormouse.db.findings import (
     FindingStore,
     FindingView,
@@ -25,11 +25,21 @@ from dormouse.db.findings import (
     SuppressionKind,
 )
 from dormouse.db.findings import NotFoundError as FindingNotFoundError
+from dormouse.db.slugs import UNCATEGORIZED
 from dormouse.gitio import GitTooOldError
+from dormouse.lock import LockHeldError
 from dormouse.render import describe
 from dormouse.report import Reporter
-from dormouse.services import CheckResult, InventoryEntry, db_path, inventory, scan_tracked
+from dormouse.services import (
+    CheckResult,
+    InventoryEntry,
+    db_path,
+    inventory,
+    preview_digests,
+    scan_tracked,
+)
 from dormouse.services import check as check_repos
+from dormouse.services import digest as publish_digest
 from dormouse.services import discover as discover_repos
 
 TRUST_WARNING = (
@@ -84,6 +94,19 @@ def _git_guard() -> Iterator[None]:
     except GitTooOldError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
+
+
+EXIT_BUSY = 75
+"""EX_TEMPFAIL: another run holds the lock; trying again later will work."""
+
+
+@contextmanager
+def _lock_guard() -> Iterator[None]:
+    try:
+        yield
+    except LockHeldError as exc:
+        typer.echo(f"skipped: {exc}", err=True)
+        raise typer.Exit(EXIT_BUSY) from exc
 
 
 def _version_callback(value: bool) -> None:
@@ -195,7 +218,7 @@ def categories_list(ctx: typer.Context) -> None:
     if not categories:
         typer.echo("(no categories)")
     for category in categories:
-        typer.echo(f"{category.name}\t{category.repo_count}")
+        typer.echo(f"{category.name}\t{category.repo_count}\tfeed: {category.slug}")
 
 
 @app.command("scan")
@@ -247,6 +270,9 @@ def _print_check(result: CheckResult) -> None:
         f"findings in {len(result.findings)} repos: {totals['opened']} new, "
         f"{totals['changed']} changed, {totals['reopened']} reopened, {totals['resolved']} resolved"
     )
+    if result.published:
+        kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(result.published.items()))
+        typer.echo(f"published: {kinds}")
     if result.notes:
         typer.echo(f"{len(result.notes)} notes (e.g. constraints Dormouse cannot read):", err=True)
         for note in result.notes:
@@ -268,7 +294,7 @@ def check_command(
     Only package names whose origin is the public registry are sent to registries and OSV.
     """
     rt = runtime(ctx)
-    with _git_guard():
+    with _git_guard(), _lock_guard():
         result = check_repos(
             settings=rt.settings, engine=rt.engine, scan=not no_scan, now=datetime.now(UTC)
         )
@@ -454,3 +480,45 @@ def report_command(
     rt = runtime(ctx)
     identity = _resolve_ref(Catalog(rt.engine), repo) if repo else None
     typer.echo(Reporter(rt.engine, rt.settings).report(identity, now=datetime.now(UTC)), nl=False)
+
+
+def _feed_slug(catalog: Catalog, category: str) -> str:
+    for known in catalog.list_categories():
+        if category in {known.name, known.slug}:
+            return known.slug
+    if category == UNCATEGORIZED:
+        return category
+    typer.echo(f"error: no category {category!r}", err=True)
+    raise typer.Exit(1)
+
+
+@app.command("digest")
+def digest_command(
+    ctx: typer.Context,
+    *,
+    category: Annotated[
+        str | None, typer.Option("--category", help="One category (name or feed slug).")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the digests instead; change nothing.")
+    ] = False,
+) -> None:
+    """Build and publish each category's digest of what changed since its last one, now."""
+    rt = runtime(ctx)
+    now = datetime.now(UTC)
+    if dry_run:
+        try:
+            engine = open_readonly(db_path(rt.settings))
+        except NotMigratedError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        feed = _feed_slug(Catalog(engine), category) if category else None
+        previews = preview_digests(settings=rt.settings, engine=engine, feed=feed, now=now)
+        engine.dispose()
+        typer.echo("\n".join(p.text for p in previews) if previews else "(no feeds)")
+        return
+    feed = _feed_slug(Catalog(rt.engine), category) if category else None
+    with _lock_guard():
+        published = publish_digest(settings=rt.settings, engine=rt.engine, feed=feed, now=now)
+    count = published.get("digest", 0)
+    typer.echo(f"published {count} digest{'' if count == 1 else 's'}")

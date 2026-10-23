@@ -1,14 +1,24 @@
 import json
-from collections.abc import Callable
+import sqlite3
+from collections import Counter
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 import respx
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from dormouse.cli import app
+from dormouse.config import load_settings
+from dormouse.db.engine import open_engine
+from dormouse.db.models import DigestRow, FindingRow, NoticeRow, RepoRow
 from dormouse.gitio import GitError, GitRepo
+from dormouse.lock import run_lock
+from dormouse.services import check, digest
 from tests.conftest import commit_files, fake_origin, git
 
 MakeRepo = Callable[..., Path]
@@ -71,7 +81,7 @@ def test_categories_list_shows_counts(code_root: Path) -> None:
         app, ["repos", "track", "gitlab.example.com/example-org/alpha", "--category", "a"]
     )
     runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/beta", "--category", "a"])
-    assert runner.invoke(app, ["categories", "list"]).stdout.strip() == "a\t2"
+    assert runner.invoke(app, ["categories", "list"]).stdout.strip() == "a\t2\tfeed: a"
 
 
 def test_tracking_an_unknown_repo_fails_cleanly() -> None:
@@ -387,3 +397,146 @@ def test_check_end_to_end_produces_findings_and_a_rerun_changes_nothing(npm_root
     assert report.exit_code == 0
     assert "Security:" in report.stdout
     assert "Coverage: checked 1" in report.stdout
+
+
+CRITICAL = {
+    **ADVISORY,
+    "id": "GHSA-crit",
+    "database_specific": {"severity": "CRITICAL"},
+}
+
+
+def _digests(data: Path) -> list[tuple[str, str, list[int]]]:
+    engine = open_engine(data / "dormouse.db")
+    with Session(engine) as session:
+        rows = session.scalars(select(DigestRow).order_by(DigestRow.id))
+        return [(r.kind, r.feed, list(r.finding_ids)) for r in rows]
+
+
+@pytest.fixture
+def two_repo_root(npm_root: Path, init_repo: MakeRepo) -> Path:
+    other = init_repo("lib")
+    commit_files(other, {"README.md": "x"})
+    fake_origin(other, url="git@gitlab.example.com:example-org/lib.git")
+    other.rename(npm_root / "lib")
+    return npm_root
+
+
+def _osv(router: respx.MockRouter, *advisories: Mapping[str, object]) -> None:
+    vulns = [{"id": a["id"], "modified": a["modified"]} for a in advisories]
+    router.post("https://api.osv.dev/v1/querybatch").respond(json={"results": [{"vulns": vulns}]})
+    for advisory in advisories:
+        router.get(f"https://api.osv.dev/v1/vulns/{advisory['id']}").respond(json=advisory)
+
+
+def test_check_publishes_baseline_and_system_news_once_then_alerts(
+    two_repo_root: Path, tmp_path: Path
+) -> None:
+    runner.invoke(app, ["repos", "discover", str(two_repo_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    with respx.mock as router:
+        _mock_world(router)
+        _osv(router, ADVISORY)
+        first = runner.invoke(app, ["check"])
+        second = runner.invoke(app, ["check"])
+    assert first.exit_code == 0, first.output
+    assert "published: 1 baseline, 1 system" in first.stdout
+    assert "published" not in second.stdout
+    data = tmp_path / "data"
+    [baseline, system] = _digests(data)
+    assert (baseline[0], baseline[1], len(baseline[2])) == ("baseline", "c", 2)
+    assert system[:2] == ("system", "system")
+
+    with respx.mock as router:
+        _mock_world(router)
+        _osv(router, ADVISORY, CRITICAL)
+        later = datetime.now(UTC) + timedelta(days=1)  # past the OSV freshness window
+        engine = open_engine(data / "dormouse.db")
+        third = check(settings=load_settings(None), engine=engine, now=later)
+    assert third.published == {"alert": 1}
+    alert = _digests(data)[-1]
+    assert alert[:2] == ("alert", "c")
+    published = digest(settings=load_settings(None), engine=open_engine(data / "dormouse.db"))
+    assert published == {"digest": 1}
+    engine = open_engine(data / "dormouse.db")
+    with Session(engine) as session:
+        last = session.scalars(select(DigestRow).order_by(DigestRow.id.desc())).first()
+        assert last is not None
+        assert last.finding_ids == []  # the critical was already alerted
+        assert "Alerted since the last digest" in last.rendered_text
+        assert "left-pad" in last.rendered_text
+
+
+def test_check_skips_when_another_run_holds_the_lock(npm_root: Path, tmp_path: Path) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    with run_lock(tmp_path / "data"):
+        result = runner.invoke(app, ["check"])
+    assert result.exit_code == 75
+    assert "skipped: another check or digest run is in progress" in result.stderr
+
+
+def test_an_upgraded_m2_database_publishes_every_finding_exactly_once(
+    npm_root: Path, tmp_path: Path
+) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    data = tmp_path / "data"
+    with respx.mock as router:
+        _mock_world(router)
+        _osv(router, ADVISORY)
+        runner.invoke(app, ["check"])
+        # Rewind to what an M2 database looks like after migrating: nothing published yet.
+        engine = open_engine(data / "dormouse.db")
+        with Session(engine) as session, session.begin():
+            session.execute(delete(DigestRow))
+            session.execute(delete(NoticeRow))
+            session.execute(update(RepoRow).values(introduced_at=None))
+            session.execute(update(FindingRow).values(published_at=None))
+        upgraded = runner.invoke(app, ["check"])
+    assert "published: 1 baseline" in upgraded.stdout
+    digest(settings=load_settings(None), engine=engine)
+    carried = Counter(i for _, _, ids in _digests(data) for i in ids)
+    with Session(engine) as session:
+        all_ids = set(session.scalars(select(FindingRow.id)))
+    assert set(carried) == all_ids
+    assert set(carried.values()) == {1}
+
+
+def _db_dump(data: Path) -> list[str]:
+    """The database's logical content. Raw bytes are no use: an engine left open by an
+    earlier in-process command may checkpoint the WAL at any moment."""
+    connection = sqlite3.connect(f"file:{data / 'dormouse.db'}?mode=ro", uri=True)
+    try:
+        return list(connection.iterdump())
+    finally:
+        connection.close()
+
+
+def test_digest_dry_run_prints_and_changes_nothing_then_publishes(
+    npm_root: Path, tmp_path: Path
+) -> None:
+    runner.invoke(app, ["repos", "discover", str(npm_root)])
+    runner.invoke(app, ["repos", "track", "gitlab.example.com/example-org/app", "--category", "c"])
+    with respx.mock as router:
+        _mock_world(router)
+        _osv(router, ADVISORY)
+        runner.invoke(app, ["check"])
+    data = tmp_path / "data"
+    before = _db_dump(data)
+    preview = runner.invoke(app, ["digest", "--dry-run", "--category", "c"])
+    assert preview.exit_code == 0, preview.output
+    assert preview.stdout.startswith("c: nothing new\n")
+    assert "Last checked:" in preview.stdout
+    assert _db_dump(data) == before
+    published = runner.invoke(app, ["digest"])
+    assert published.exit_code == 0, published.output
+    assert published.stdout == "published 0 digests\n"  # nothing new, publish_empty off
+    unknown = runner.invoke(app, ["digest", "--category", "nope"])
+    assert unknown.exit_code == 1
+    assert "no category 'nope'" in unknown.stderr
+
+
+def test_digest_dry_run_needs_a_migrated_database(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["digest", "--dry-run"])
+    assert result.exit_code == 1
+    assert "no database" in result.stderr

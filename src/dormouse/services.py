@@ -20,6 +20,9 @@ from dormouse.diff import diff_repo
 from dormouse.diff.model import RepoContext
 from dormouse.gitio import require_git_version
 from dormouse.http import HttpClient
+from dormouse.lock import run_lock
+from dormouse.notify.render import Rendered
+from dormouse.notify.service import Notifier
 from dormouse.parallel import Failed, iter_isolated
 from dormouse.policy import activity_mode, effective_policy
 from dormouse.sources.base import Discovery, RepoSource
@@ -197,6 +200,8 @@ class CheckResult:
     findings: dict[str, Changes] = field(default_factory=dict)
     """Lifecycle changes per repo diffed this run."""
     notes: list[str] = field(default_factory=list)
+    published: dict[str, int] = field(default_factory=dict)
+    """Digests published after the check, by kind (baseline, alert, system)."""
 
     @property
     def ok(self) -> bool:
@@ -212,11 +217,20 @@ def check(
     client: HttpClient | None = None,
     now: datetime | None = None,
 ) -> CheckResult:
-    """Re-discover the scan directories, scan tracked repos, then look up their dependencies.
+    """Re-discover the scan directories, scan tracked repos, look up their dependencies, diff
+    them into findings and publish what is new (baselines, alerts, system news).
 
-    With ``scan=False`` the latest stored snapshots are checked as they are.
+    With ``scan=False`` the latest stored snapshots are checked as they are. Raises
+    ``LockHeldError`` when another check or digest run is in progress.
     """
     now = now or datetime.now(UTC)
+    with run_lock(settings.data_dir):
+        return _check(settings=settings, engine=engine, scan=scan, client=client, now=now)
+
+
+def _check(
+    *, settings: Settings, engine: Engine, scan: bool, client: HttpClient | None, now: datetime
+) -> CheckResult:
     catalog = Catalog(engine)
     discover_failed: list[tuple[str, str]] = []
     scan_report = None
@@ -242,7 +256,25 @@ def check(
     result = CheckResult(check=report, scan=scan_report, discover_failed=discover_failed)
     skip = set(scan_report.missing) | {i for i, _ in scan_report.failed} if scan_report else set()
     _diff_tracked(result, settings=settings, engine=engine, skip=skip, now=now)
+    result.published = dict(Notifier(engine, settings).after_check(now=now).counts)
     return result
+
+
+def digest(
+    *, settings: Settings, engine: Engine, feed: str | None = None, now: datetime | None = None
+) -> dict[str, int]:
+    """Publish the scheduled digest of one feed (by slug), or of every feed, now."""
+    now = now or datetime.now(UTC)
+    with run_lock(settings.data_dir):
+        return dict(Notifier(engine, settings).digests(feed=feed, now=now, dry_run=False).counts)
+
+
+def preview_digests(
+    *, settings: Settings, engine: Engine, feed: str | None = None, now: datetime | None = None
+) -> list[Rendered]:
+    """What ``digest`` would publish, changing nothing."""
+    now = now or datetime.now(UTC)
+    return Notifier(engine, settings).digests(feed=feed, now=now, dry_run=True).previews
 
 
 def _diff_tracked(

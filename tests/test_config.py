@@ -1,11 +1,14 @@
 from datetime import timedelta
 from importlib.metadata import version
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
 
+from dormouse.check.models import Severity
 from dormouse.config import Limits, Mount, load_settings
+from dormouse.notify.kinds import DigestKind
 
 
 @pytest.fixture(autouse=True)
@@ -150,3 +153,86 @@ def test_check_settings_are_validated(tmp_path: Path, line: str) -> None:
     cfg.write_text(line + "\n")
     with pytest.raises(ValidationError):
         load_settings(cfg)
+
+
+def test_schedule_server_and_channel_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = load_settings(None)
+    assert settings.schedule.timezone == "UTC"
+    assert (settings.schedule.check, settings.schedule.digest) == ("0 */6 * * *", "0 8 * * 1")
+    assert settings.schedule.immediate_min_severity == Severity.CRITICAL
+    assert (settings.schedule.publish_empty, settings.schedule.downtime_hours) == (False, 48)
+    assert settings.server.host == "127.0.0.1"
+    assert settings.server.port == 8080
+    assert settings.server.base_url == "http://localhost:8080"
+    assert settings.server.allowed_hosts == ["localhost", "127.0.0.1", "[::1]"]
+    [channel] = settings.channels
+    assert (channel.type, channel.categories, channel.kinds, channel.min_severity) == (
+        "feed",
+        None,
+        None,
+        None,
+    )
+
+
+def test_schedule_server_and_channels_from_yaml(tmp_path: Path) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text(
+        "schedule:\n"
+        "  timezone: America/New_York\n"
+        "  check: '*/30 * * * *'\n"
+        "  immediate_min_severity: 'off'\n"
+        "  publish_empty: true\n"
+        "server:\n"
+        "  port: 9090\n"
+        "  base_url: http://localhost:9090/\n"
+        "channels:\n"
+        "  - {type: feed, categories: [work], kinds: [digest, alert], min_severity: high}\n"
+    )
+    settings = load_settings(cfg)
+    assert settings.schedule.zone == ZoneInfo("America/New_York")
+    assert settings.schedule.immediate_min_severity == "off"
+    assert settings.server.base_url == "http://localhost:9090"
+    [channel] = settings.channels
+    assert channel.kinds == [DigestKind.DIGEST, DigestKind.ALERT]
+    assert channel.min_severity == Severity.HIGH
+
+
+@pytest.mark.parametrize(
+    "yaml",
+    [
+        "schedule: {check: 'not a cron'}",
+        "schedule: {digest: '0 8 * * 1 2026'}",
+        "schedule: {digest: '@weekly'}",
+        "schedule: {timezone: Mars/Olympus}",
+        "schedule: {timezone: '../../etc/passwd'}",
+        "schedule: {immediate_min_severity: urgent}",
+        "schedule: {downtime_hours: 0}",
+        "schedule: {unknown: 1}",
+        "server: {port: 0}",
+        "server: {port: 70000}",
+        "server: {base_url: 'javascript:alert(1)'}",
+        "server: {base_url: 'http://u:p@localhost:8080'}",
+        "server: {allowed_hosts: []}",
+        "channels: [{type: email}]",
+        "channels: [{type: feed, kinds: [weekly]}]",
+    ],
+)
+def test_schedule_server_and_channels_are_validated(tmp_path: Path, yaml: str) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text(yaml + "\n")
+    with pytest.raises(ValidationError):
+        load_settings(cfg)
+
+
+def test_a_bare_yaml_off_means_off(tmp_path: Path) -> None:
+    cfg = tmp_path / "dormouse.yml"
+    cfg.write_text(
+        "schedule: {immediate_min_severity: off}\n"
+        "policy: {bumps: {constraint: off, lockfile: off}}\n"
+    )
+    settings = load_settings(cfg)
+    assert settings.schedule.immediate_min_severity == "off"
+    assert (settings.policy.bumps.constraint, settings.policy.bumps.lockfile) == ("off", "off")

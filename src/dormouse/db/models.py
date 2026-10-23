@@ -68,6 +68,8 @@ class CategoryRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String, unique=True)
+    slug: Mapped[str] = mapped_column(String, unique=True)
+    """Names its feed (``/feed/<slug>.xml``); kept if the category is renamed."""
 
 
 class RepoRow(Base):
@@ -90,6 +92,8 @@ class RepoRow(Base):
         JSON, default=dict, server_default="{}"
     )
     """Subjects the baseline check could not evaluate, by when: they open as baseline later."""
+    introduced_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    """When the repo's baseline digest was published; None until then."""
 
 
 class LocationRow(Base):
@@ -339,3 +343,77 @@ class SuppressionRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
     __table_args__ = (Index("ix_suppressions_repo_id", "repo_id"),)
+
+
+class DigestRow(Base):
+    """A published digest. Rendered once and never rebuilt; channels deliver this content.
+
+    ``feed`` is the category slug, ``system`` or ``uncategorized``: the feed it belongs to.
+    """
+
+    __tablename__ = "digests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    feed: Mapped[str] = mapped_column(String)
+    category_id: Mapped[int | None] = mapped_column(
+        ForeignKey("categories.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    title: Mapped[str] = mapped_column(Text)
+    rendered_html: Mapped[str] = mapped_column(Text)
+    rendered_text: Mapped[str] = mapped_column(Text)
+    finding_ids: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    counts: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    max_severity: Mapped[str | None] = mapped_column(String)
+    """The worst finding severity it carries, for channel ``min_severity`` filters."""
+    empty: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    __table_args__ = (Index("ix_digests_feed_id", "feed", "id"),)
+
+
+class DeliveryRow(Base):
+    """One channel's attempt at one digest; a retry updates the same row."""
+
+    __tablename__ = "deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    digest_id: Mapped[int] = mapped_column(ForeignKey("digests.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    attempted_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    error: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        UniqueConstraint("digest_id", "channel", name="uq_deliveries_digest_channel"),
+    )
+
+
+class NoticeRow(Base):
+    """A system condition (a new repo, a failing source, ...): published when it starts and,
+    for conditions that can recover, when it clears."""
+
+    __tablename__ = "notices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String)
+    subject: Mapped[str] = mapped_column(String)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    first_seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    cleared_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    published_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    cleared_published_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+    __table_args__ = (UniqueConstraint("kind", "subject", name="uq_notices_kind"),)
+
+
+class ScheduleStateRow(Base):
+    """When a scheduled job (``check``, ``digest:<slug>``) last ran, and any pending retry."""
+
+    __tablename__ = "schedule_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job: Mapped[str] = mapped_column(String, unique=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime)

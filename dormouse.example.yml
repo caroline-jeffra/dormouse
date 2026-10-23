@@ -49,3 +49,28 @@ policy:
     lockfile: summary        # summary | off
   ignore:                    # ecosystem:name; ecosystem is npm, PyPI or Packagist (any case)
     - { package: "npm:caniuse-lite" }
+
+# When checks and digests run (five-field cron, in `timezone`). Every category uses `digest`
+# until per-category schedules arrive with the UI. Findings at or above
+# `immediate_min_severity` are published as an alert right after a check ("off" disables).
+schedule:
+  timezone: UTC
+  check: "0 */6 * * *"
+  digest: "0 8 * * 1"
+  immediate_min_severity: critical
+  publish_empty: false   # publish a digest even when nothing changed
+  downtime_hours: 48     # no successful check for this long -> a downtime notice
+
+# `dormouse serve`. Keep it on 127.0.0.1; only Host headers in allowed_hosts are answered.
+server:
+  host: 127.0.0.1
+  port: 8080
+  base_url: http://localhost:8080
+  allowed_hosts: [localhost, 127.0.0.1, "[::1]"]
+
+# Where digests go. The Atom feed is the only channel in v1; filters are optional.
+channels:
+  - type: feed
+    # categories: [work, system]   # feed slugs (`dormouse categories list` shows them)
+    # kinds: [baseline, digest, alert, system]
+    # min_severity: high
